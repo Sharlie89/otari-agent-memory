@@ -1,0 +1,172 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+
+import type {
+  CreateMemoryProviderRequest,
+  MemoryProvider,
+  MemoryProviders,
+  MemoryProviderTest,
+  OrganizationMemoryProvider,
+  UpdateMemoryProviderRequest,
+  UpdateOrganizationMemoryProviderRequest,
+  UpdateWorkspaceMemoryProviderRequest,
+  WorkspaceMemoryProvider,
+} from "@/client"
+import { apiFetch } from "@/shared/api/client"
+import {
+  MEMORY_PROVIDERS,
+  ORGANIZATION_MEMORY_PROVIDER,
+  WORKSPACES,
+  workspaceMeta,
+} from "@/shared/api/queryKeys"
+
+// Memory providers at three levels. The operator connects them
+// (`/memory/providers`, operator-only: the API answers anyone else 404, so the
+// page asks the deployment admin gate before it asks for the list). An
+// organization's owners and admins choose the one its workspaces use, and a
+// workspace's managers choose among what the organization allows.
+//
+// A change at any level can change what every level below it resolves to, so
+// each write invalidates the levels beneath it rather than patching one row.
+
+const providerPath = (id: string) =>
+  `/memory/providers/${encodeURIComponent(id)}`
+
+function workspaceProviderKey(workspaceId: string) {
+  return [WORKSPACES, workspaceId, "memory-provider"]
+}
+
+function workspaceProviderPath(workspaceId: string) {
+  return `/workspaces/${encodeURIComponent(workspaceId)}/memory/provider`
+}
+
+function useInvalidateEveryLevel() {
+  const queryClient = useQueryClient()
+  return () => {
+    void queryClient.invalidateQueries({ queryKey: [MEMORY_PROVIDERS] })
+    void queryClient.invalidateQueries({
+      queryKey: [ORGANIZATION_MEMORY_PROVIDER],
+    })
+    // Every workspace's provider, and the switches its provider decides.
+    void queryClient.invalidateQueries({ queryKey: [WORKSPACES] })
+  }
+}
+
+export function useMemoryProviders(enabled = true) {
+  return useQuery({
+    queryKey: [MEMORY_PROVIDERS, "list"],
+    queryFn: () => apiFetch<MemoryProviders>("/memory/providers"),
+    staleTime: 30_000,
+    enabled,
+  })
+}
+
+export function useAddMemoryProvider() {
+  const invalidate = useInvalidateEveryLevel()
+  return useMutation({
+    mutationFn: (body: CreateMemoryProviderRequest) =>
+      apiFetch<MemoryProvider>("/memory/providers", {
+        method: "POST",
+        body: JSON.stringify(body),
+      }),
+    onSuccess: invalidate,
+  })
+}
+
+export function useUpdateMemoryProvider() {
+  const invalidate = useInvalidateEveryLevel()
+  return useMutation({
+    mutationFn: ({
+      id,
+      body,
+    }: {
+      id: string
+      body: UpdateMemoryProviderRequest
+    }) =>
+      apiFetch<MemoryProvider>(providerPath(id), {
+        method: "PATCH",
+        body: JSON.stringify(body),
+      }),
+    onSuccess: invalidate,
+  })
+}
+
+export function useDeleteMemoryProvider() {
+  const invalidate = useInvalidateEveryLevel()
+  return useMutation({
+    mutationFn: (id: string) =>
+      apiFetch<void>(providerPath(id), { method: "DELETE" }),
+    onSuccess: invalidate,
+  })
+}
+
+// A connection test stores what the provider declares, which changes the
+// switches every workspace on it takes.
+export function useTestMemoryProvider() {
+  const invalidate = useInvalidateEveryLevel()
+  return useMutation({
+    mutationFn: (id: string) =>
+      apiFetch<MemoryProviderTest>(`${providerPath(id)}/test`, {
+        method: "POST",
+      }),
+    onSuccess: invalidate,
+  })
+}
+
+// Read only by the organization's owners and admins, which is who the route
+// answers, so the caller passes whether to ask at all.
+export function useOrganizationMemoryProvider(enabled: boolean) {
+  return useQuery({
+    queryKey: [ORGANIZATION_MEMORY_PROVIDER],
+    queryFn: () =>
+      apiFetch<OrganizationMemoryProvider>("/organizations/me/memory/provider"),
+    enabled,
+    staleTime: 30_000,
+  })
+}
+
+export function useSetOrganizationMemoryProvider() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (body: UpdateOrganizationMemoryProviderRequest) =>
+      apiFetch<OrganizationMemoryProvider>(
+        "/organizations/me/memory/provider",
+        { method: "PUT", body: JSON.stringify(body) },
+      ),
+    onSuccess: (data) => {
+      queryClient.setQueryData([ORGANIZATION_MEMORY_PROVIDER], data)
+      void queryClient.invalidateQueries({ queryKey: [MEMORY_PROVIDERS] })
+      void queryClient.invalidateQueries({ queryKey: [WORKSPACES] })
+    },
+  })
+}
+
+export function useWorkspaceMemoryProvider(workspaceId: string) {
+  return useQuery({
+    queryKey: workspaceProviderKey(workspaceId),
+    meta: workspaceMeta(workspaceId),
+    queryFn: () =>
+      apiFetch<WorkspaceMemoryProvider>(workspaceProviderPath(workspaceId)),
+    staleTime: 30_000,
+  })
+}
+
+export function useSetWorkspaceMemoryProvider() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({
+      workspaceId,
+      body,
+    }: {
+      workspaceId: string
+      body: UpdateWorkspaceMemoryProviderRequest
+    }) =>
+      apiFetch<WorkspaceMemoryProvider>(workspaceProviderPath(workspaceId), {
+        method: "PUT",
+        body: JSON.stringify(body),
+      }),
+    onSuccess: (data, { workspaceId }) => {
+      queryClient.setQueryData(workspaceProviderKey(workspaceId), data)
+      void queryClient.invalidateQueries({ queryKey: [MEMORY_PROVIDERS] })
+    },
+  })
+}

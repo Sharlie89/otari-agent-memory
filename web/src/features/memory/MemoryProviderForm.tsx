@@ -1,0 +1,238 @@
+import { useState } from "react"
+
+import type {
+  MemoryProvider,
+  MemoryProviderLocality,
+  MemoryProviderType,
+  UpdateMemoryProviderRequest,
+} from "@/client"
+import { FormDialog } from "@/design-system/feedback/FormDialog"
+import { Checkbox } from "@/design-system/forms/Checkbox"
+import { Field } from "@/design-system/forms/Field"
+import { SecretField } from "@/design-system/forms/SecretField"
+import { Select } from "@/design-system/forms/Select"
+import { useDirtySnapshot } from "@/design-system/forms/useDirtySnapshot"
+import {
+  useAddMemoryProvider,
+  useUpdateMemoryProvider,
+} from "@/shared/api/memoryProviders"
+
+import { LOCALITIES, LOCALITY_LABEL } from "./memoryProviderLabels"
+
+interface Draft {
+  name: string
+  type: string
+  apiBase: string
+  apiKey: string
+  locality: MemoryProviderLocality | ""
+  isDefault: boolean
+}
+
+type DraftErrors = Partial<Record<keyof Draft, string>>
+
+const LOCALITY_HELP: Record<MemoryProviderLocality, string> = {
+  local: "On the same machine or cluster as this gateway.",
+  private: "On a network this organization controls.",
+  cloud: "On a service on the public internet.",
+}
+
+function draftFrom(
+  provider: MemoryProvider | undefined,
+  types: readonly MemoryProviderType[],
+): Draft {
+  return {
+    name: provider?.name ?? "",
+    type: provider?.type ?? types[0]?.type ?? "",
+    apiBase: provider?.api_base ?? "",
+    apiKey: "",
+    locality: provider?.routing_locality ?? "",
+    isDefault: provider?.is_default ?? false,
+  }
+}
+
+function check(
+  draft: Draft,
+  type: MemoryProviderType | undefined,
+  provider: MemoryProvider | undefined,
+): DraftErrors {
+  const errors: DraftErrors = {}
+  if (draft.name.trim() === "") errors.name = "Give it a name."
+  if (!provider && !type) errors.type = "Pick a type."
+  if (type?.requires_api_base && draft.apiBase.trim() === "") {
+    errors.apiBase = `${type.label} needs an address.`
+  } else if (
+    draft.apiBase.trim() !== "" &&
+    !/^https?:\/\//i.test(draft.apiBase.trim())
+  ) {
+    errors.apiBase = "An http(s) address."
+  }
+  const keepsKey =
+    provider?.has_api_key && draft.apiBase.trim() === (provider.api_base ?? "")
+  if (type?.requires_api_key && draft.apiKey === "" && !keepsKey) {
+    errors.apiKey = `${type.label} needs a key.`
+  }
+  if (draft.locality === "") errors.locality = "Say where it keeps memory."
+  return errors
+}
+
+/**
+ * Connect a memory provider, or change one: its name, address, key, and where
+ * it keeps what agents give it. Its type is fixed once connected, and what it
+ * can do is asked of it, never typed in here.
+ *
+ * The stored key is never shown: on edit the key box names its last four
+ * characters and keeps the key when left blank, as long as the address stays
+ * the same.
+ */
+export function MemoryProviderForm({
+  provider,
+  types,
+  isOpen,
+  onClose,
+}: {
+  /** The provider to edit; absent connects a new one. */
+  provider?: MemoryProvider
+  types: readonly MemoryProviderType[]
+  isOpen: boolean
+  onClose: () => void
+}) {
+  const add = useAddMemoryProvider()
+  const update = useUpdateMemoryProvider()
+  const write = provider ? update : add
+  const [draft, setDraft] = useState<Draft>(() => draftFrom(provider, types))
+  const [errors, setErrors] = useState<DraftErrors>({})
+  const { isDirty } = useDirtySnapshot(draft)
+  const type = types.find((each) => each.type === draft.type)
+
+  const edit = (change: Partial<Draft>) => {
+    setDraft((current) => ({ ...current, ...change }))
+    setErrors({})
+    if (write.isError) write.reset()
+  }
+
+  const submit = () => {
+    const found = check(draft, type, provider)
+    setErrors(found)
+    if (Object.keys(found).length > 0 || draft.locality === "") return
+    const apiBase = draft.apiBase.trim() === "" ? null : draft.apiBase.trim()
+    if (provider) {
+      const body: UpdateMemoryProviderRequest = {
+        name: draft.name.trim(),
+        routing_locality: draft.locality,
+        is_default: draft.isDefault,
+      }
+      if (apiBase !== provider.api_base) body.api_base = apiBase
+      if (draft.apiKey !== "") body.api_key = draft.apiKey
+      update.mutate({ id: provider.id, body }, { onSuccess: onClose })
+      return
+    }
+    add.mutate(
+      {
+        name: draft.name.trim(),
+        type: draft.type,
+        api_base: apiBase,
+        api_key: draft.apiKey === "" ? null : draft.apiKey,
+        routing_locality: draft.locality,
+        enabled: true,
+        is_default: draft.isDefault,
+      },
+      { onSuccess: onClose },
+    )
+  }
+
+  const keyPlaceholder =
+    provider?.has_api_key && provider.api_key_last4
+      ? `Leave blank to keep ••••${provider.api_key_last4}`
+      : provider?.has_api_key
+        ? "Leave blank to keep the stored key"
+        : ""
+
+  return (
+    <FormDialog
+      isOpen={isOpen}
+      onOpenChange={(open) => {
+        if (!open) onClose()
+      }}
+      title={provider ? `Edit ${provider.name}` : "Connect a memory provider"}
+      description={
+        provider
+          ? undefined
+          : "Otari asks the provider what it can do once it is connected. Organizations choose it on their General page."
+      }
+      submitLabel={provider ? "Save" : "Connect"}
+      onSubmit={submit}
+      isPending={write.isPending}
+      isDirty={isDirty}
+      error={write.error}
+    >
+      <Field
+        label="Name"
+        value={draft.name}
+        onChange={(name) => edit({ name })}
+        placeholder="Team memory"
+        description="How organizations and workspaces see it."
+        isInvalid={errors.name !== undefined}
+        errorMessage={errors.name}
+        autoFocus
+      />
+      {provider ? null : (
+        <Select
+          label="Type"
+          value={draft.type}
+          onChange={(value) => edit({ type: value })}
+          options={types.map((each) => ({
+            value: each.type,
+            label: each.label,
+            description: each.description || undefined,
+          }))}
+          isInvalid={errors.type !== undefined}
+          errorMessage={errors.type}
+        />
+      )}
+      <Field
+        label="Address"
+        value={draft.apiBase}
+        onChange={(apiBase) => edit({ apiBase })}
+        placeholder="https://memory.example.com"
+        description={
+          type?.requires_api_base
+            ? "Where the provider answers."
+            : "Optional for this type."
+        }
+        isInvalid={errors.apiBase !== undefined}
+        errorMessage={errors.apiBase}
+      />
+      <SecretField
+        label="API key"
+        value={draft.apiKey}
+        onChange={(apiKey) => edit({ apiKey })}
+        placeholder={keyPlaceholder}
+        description="Stored encrypted and never shown again."
+        isInvalid={errors.apiKey !== undefined}
+        errorMessage={errors.apiKey}
+      />
+      <Select
+        label="Where it keeps memory"
+        value={draft.locality}
+        onChange={(value) =>
+          edit({ locality: value as MemoryProviderLocality })
+        }
+        options={LOCALITIES.map((locality) => ({
+          value: locality,
+          label: LOCALITY_LABEL[locality],
+          description: LOCALITY_HELP[locality],
+        }))}
+        placeholder="Pick a locality"
+        description="Organizations can keep their workspaces to some localities, so say where it really runs."
+        isInvalid={errors.locality !== undefined}
+        errorMessage={errors.locality}
+      />
+      <Checkbox
+        isSelected={draft.isDefault}
+        onChange={(isDefault) => edit({ isDefault })}
+      >
+        Make it the default for every organization that inherits
+      </Checkbox>
+    </FormDialog>
+  )
+}

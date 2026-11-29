@@ -7,6 +7,7 @@ import { InfoBanner } from "@/design-system/feedback/InfoBanner"
 import { PageLoading } from "@/design-system/feedback/PageLoading"
 import { PageIntro } from "@/design-system/layout/PageIntro"
 import { Section } from "@/design-system/layout/Section"
+import { OrganizationMemoryProviderSection } from "@/features/memory/OrganizationMemoryProviderSection"
 import { OrganizationMemorySection } from "@/features/memory/OrganizationMemorySection"
 import {
   useDeleteOrganization,
@@ -173,6 +174,9 @@ export function OrganizationGeneralPage() {
       />
 
       {canEdit && hasSurface("memory") ? <OrganizationMemorySection /> : null}
+      {canEdit && hasSurface("memory") ? (
+        <OrganizationMemoryProviderSection />
+      ) : null}
 
       {canEdit && organization.slug !== DEFAULT_ORGANIZATION_SLUG ? (
         <DeleteOrganizationSection

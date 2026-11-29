@@ -2,10 +2,15 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import type { WorkspaceMemory } from "@/client"
+import type { WorkspaceMemory, WorkspaceMemoryProvider } from "@/client"
 
 import { WorkspaceMemorySection } from "@/features/memory/WorkspaceMemorySection"
 import { API_ROOT } from "@/shared/api/client"
+import {
+  effectiveProvider,
+  NO_SWITCHES,
+  workspaceMemoryProvider,
+} from "@/tests/memoryProviders"
 
 const WORKSPACE = "ws-1"
 const URL = `${API_ROOT}/workspaces/${WORKSPACE}/memory`
@@ -52,10 +57,16 @@ function json(answer: unknown): Response {
   })
 }
 
-function mockApi(served: WorkspaceMemory): Sent[] {
+function mockApi(
+  served: WorkspaceMemory,
+  provider: WorkspaceMemoryProvider = workspaceMemoryProvider(),
+): Sent[] {
   const sent: Sent[] = []
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const method = (init?.method ?? "GET").toUpperCase()
+    // The provider the workspace runs on; its own cases are in
+    // WorkspaceMemoryProviderSection.test.tsx.
+    if (String(input) === `${URL}/provider`) return json(provider)
     // The review queue and the roster that names its authors; the queue's own
     // cases are in MemoryReviewQueue.test.tsx.
     if (String(input) === `${URL}/review`) return json({ data: [], count: 0 })
@@ -85,8 +96,12 @@ function mockApi(served: WorkspaceMemory): Sent[] {
   return sent
 }
 
-async function renderSection(served: WorkspaceMemory, canManage = true) {
-  const sent = mockApi(served)
+async function renderSection(
+  served: WorkspaceMemory,
+  canManage = true,
+  provider?: WorkspaceMemoryProvider,
+) {
+  const sent = mockApi(served, provider)
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
@@ -104,6 +119,36 @@ afterEach(() => {
 })
 
 describe("WorkspaceMemorySection", () => {
+  it("leaves out the switches a provider that ranks and keeps memory itself does not take", async () => {
+    await renderSection(
+      memory({ auto_recall: true }),
+      true,
+      workspaceMemoryProvider({
+        effective: effectiveProvider({
+          kind: "external",
+          provider_id: "prov-cloud",
+          name: "Cloud memory",
+          routing_locality: "cloud",
+        }),
+        supported_switches: NO_SWITCHES,
+      }),
+    )
+
+    expect(
+      await screen.findByText(
+        /Cloud memory decides how alike and how relevant/,
+      ),
+    ).toBeInTheDocument()
+    expect(screen.queryByText("How alike an entry must be")).toBeNull()
+    expect(screen.queryByRole("switch", { name: "Check relevance" })).toBeNull()
+    expect(screen.queryByText("Keep unused entries for (days)")).toBeNull()
+    // The switches every provider takes stay.
+    expect(screen.getByText("Entries added at most")).toBeInTheDocument()
+    expect(
+      screen.getByRole("switch", { name: "Recall automatically" }),
+    ).toBeChecked()
+  })
+
   it("turns on automatic recall with every other switch as it was", async () => {
     const sent = await renderSection(memory({ offer_to_every_request: true }))
     expect(screen.queryByLabelText("How alike an entry must be")).toBeNull()

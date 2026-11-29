@@ -110,6 +110,7 @@ describe("nav registry", () => {
       "Accounts",
       "Hosted providers",
       "Subagent router",
+      "Memory providers",
       "Deployment budgets",
       "Web search",
       "Code execution pricing",
@@ -153,6 +154,7 @@ describe("nav registry", () => {
       "/admin/accounts",
       "/admin/hosted-providers",
       "/admin/recommender",
+      "/admin/memory-providers",
       "/admin/budgets",
       "/admin/web-search",
       "/admin/code-execution",
@@ -177,6 +179,7 @@ describe("nav registry", () => {
       "/admin/accounts",
       "/admin/hosted-providers",
       "/admin/recommender",
+      "/admin/memory-providers",
       "/admin/budgets",
       "/admin/web-search",
       "/admin/code-execution",
@@ -191,6 +194,7 @@ describe("nav registry", () => {
     expect(others).not.toContain("/admin/accounts")
     expect(others).not.toContain("/admin/hosted-providers")
     expect(others).not.toContain("/admin/recommender")
+    expect(others).not.toContain("/admin/memory-providers")
     expect(others).not.toContain("/admin/budgets")
     expect(others).not.toContain("/admin/web-search")
     expect(others).not.toContain("/admin/code-execution")
@@ -209,6 +213,7 @@ describe("nav registry", () => {
       ["/admin/accounts", "admin", "unlisted"],
       ["/admin/hosted-providers", "hosted_providers", "unlisted"],
       ["/admin/recommender", "agent_recommenders", "unlisted"],
+      ["/admin/memory-providers", "memory", "unlisted"],
       ["/admin/budgets", "budgets", "refused"],
       ["/admin/web-search", "tools", "refused"],
       ["/admin/code-execution", "pricing", "refused"],
@@ -1006,6 +1011,7 @@ const DEPLOYMENT = [
   "/admin/accounts",
   "/admin/hosted-providers",
   "/admin/recommender",
+  "/admin/memory-providers",
   "/admin/budgets",
   "/admin/web-search",
   "/admin/code-execution",
