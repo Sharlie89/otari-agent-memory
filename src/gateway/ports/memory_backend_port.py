@@ -81,6 +81,8 @@ class MemoryContext:
     model: str | None = None
     """The model the request runs on, where Otari knows it, kept as provenance of a write."""
     can_write: bool = False
+    manages_workspace: bool = False
+    """Whether the member manages the workspace, which lets them forget a workspace item someone else wrote."""
     shares: bool = True
     """Whether the workspace scope is on: off, a backend serves and keeps the member's own items only."""
     settings: Mapping[str, object] = field(default_factory=dict)
@@ -102,6 +104,8 @@ class MemoryItem:
     """How the item ranked for this query, 0 to 1, relative to the other items returned."""
     trust: str | None = None
     version: int | None = None
+    recorded_at: datetime | None = None
+    """When this version was recorded, which ``SearchFilters.since`` and ``until`` read."""
 
 
 @dataclass(frozen=True)
@@ -130,6 +134,15 @@ class WriteReceipt:
 
     state: WriteState
     id: str | None = None
+
+
+@dataclass(frozen=True)
+class FeedbackReceipt:
+    """What a confirm or flag left the item at, where the backend says. Fields it does not keep are None."""
+
+    confidence: float | None = None
+    status: str | None = None
+    """Whether the item is still recalled (``active``) or was taken out of recall (``quarantined``)."""
 
 
 @dataclass(frozen=True)
@@ -202,8 +215,8 @@ class MemoryBackend(Protocol):
         """
         ...
 
-    async def confirm(self, ctx: MemoryContext, item_id: str) -> None:
-        """Say an item held up in use.
+    async def confirm(self, ctx: MemoryContext, item_id: str) -> FeedbackReceipt | None:
+        """Say an item held up in use; what it left the item at, or None where the backend does not say.
 
         Raises:
             MemoryCapabilityError: the backend does not declare ``FEEDBACK``.
@@ -212,8 +225,8 @@ class MemoryBackend(Protocol):
         """
         ...
 
-    async def flag(self, ctx: MemoryContext, item_id: str, reason: MemoryFlagReason) -> None:
-        """Say an item is wrong, stale, a duplicate or unsafe.
+    async def flag(self, ctx: MemoryContext, item_id: str, reason: MemoryFlagReason) -> FeedbackReceipt | None:
+        """Say an item is wrong, stale, a duplicate or unsafe; what it left the item at, or None.
 
         Raises:
             MemoryCapabilityError: the backend does not declare ``FEEDBACK``.
@@ -232,6 +245,7 @@ class MemoryBackend(Protocol):
 
 
 __all__ = [
+    "FeedbackReceipt",
     "MemoryBackend",
     "MemoryBackendError",
     "MemoryCapability",
