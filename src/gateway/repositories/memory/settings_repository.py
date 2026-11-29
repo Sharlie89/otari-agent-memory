@@ -6,12 +6,12 @@ Not fenced: the table holds switches, never content, and the sweeps read it acro
 import uuid
 from collections.abc import Sequence
 from datetime import datetime
-from typing import Never
+from typing import Any, Never
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from gateway.core.unit_of_work import UnitOfWork
-from gateway.models.memory import MemoryWorkspaceSettings, MemoryWritePolicy
+from gateway.models.memory import MemoryProviderMode, MemoryWorkspaceSettings, MemoryWritePolicy
 from gateway.repositories.base_repository import BaseRepository
 
 
@@ -82,3 +82,33 @@ class SettingsRepository(BaseRepository[MemoryWorkspaceSettings, Never, Never]):
         """Every workspace that has set its switches, on or off: retention runs for both."""
         result = await self.db.execute(select(MemoryWorkspaceSettings).order_by(MemoryWorkspaceSettings.workspace_id))
         return result.scalars().all()
+
+    async def put_provider(
+        self,
+        workspace_id: uuid.UUID,
+        *,
+        organization_id: uuid.UUID,
+        mode: MemoryProviderMode,
+        provider_id: uuid.UUID | None,
+        provider_settings: dict[str, Any] | None,
+    ) -> MemoryWorkspaceSettings:
+        """Stage the workspace's provider choice, creating its row, memory off, the first time."""
+        row = await self.of_workspace(workspace_id)
+        if row is None:
+            row = MemoryWorkspaceSettings(workspace_id=workspace_id, organization_id=organization_id, enabled=False)
+            self.db.add(row)
+        row.organization_id = organization_id
+        row.provider_mode = mode
+        row.provider_id = provider_id
+        row.provider_settings = provider_settings
+        await self.db.flush()
+        return row
+
+    async def count_choosing(self, provider_id: uuid.UUID) -> int:
+        """How many workspaces chose this stored provider."""
+        result = await self.db.execute(
+            select(func.count())
+            .select_from(MemoryWorkspaceSettings)
+            .where(MemoryWorkspaceSettings.provider_id == provider_id)
+        )
+        return int(result.scalar_one())

@@ -9,6 +9,23 @@ from gateway.services.memory._guardrails import (
 )
 from gateway.services.memory._keys import WorkspaceKeys
 from gateway.services.memory._models import MemoryModels, ModelUse
+from gateway.services.memory._provider_resolution import (
+    EffectiveMemoryProvider,
+    OrganizationProviderChoice,
+    StoredProvider,
+    WorkspaceProviderChoice,
+)
+from gateway.services.memory._provider_service import (
+    MemoryBackendFactory,
+    MemoryProviderService,
+    SelectedMemoryProvider,
+)
+from gateway.services.memory._provider_types import (
+    ExternalProviderConfig,
+    MemoryProviderType,
+    MemoryProviderTypes,
+    ProviderSettingField,
+)
 from gateway.services.memory._recall_vectors import RecallVectors
 from gateway.services.memory._service import (
     EntryWithHistory,
@@ -26,6 +43,7 @@ from gateway.services.memory._service import (
     SignalReceipt,
     Swept,
     SwitchChange,
+    SwitchGate,
     UsageLedger,
     WorkspaceManagers,
     WorkspaceMemory,
@@ -36,6 +54,18 @@ from gateway.services.memory._tools import MemoryTools, ToolOutcome
 from gateway.services.memory._worker import MemoryConsolidator
 
 __all__ = [
+    "EffectiveMemoryProvider",
+    "ExternalProviderConfig",
+    "MemoryBackendFactory",
+    "MemoryProviderService",
+    "MemoryProviderType",
+    "MemoryProviderTypes",
+    "OrganizationProviderChoice",
+    "ProviderSettingField",
+    "SelectedMemoryProvider",
+    "StoredProvider",
+    "SwitchGate",
+    "WorkspaceProviderChoice",
     "AdmittedMemory",
     "MemoryAccess",
     "MemoryInForce",

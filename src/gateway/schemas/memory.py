@@ -12,12 +12,17 @@ from typing import Annotated, Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from gateway.models.memory import (
+    MEMORY_PROVIDER_NAME_MAX_LENGTH,
+    MEMORY_PROVIDER_TYPE_MAX_LENGTH,
     MemoryKind,
+    MemoryProviderLocality,
+    MemoryProviderMode,
     MemoryReviewReason,
     MemoryScope,
     MemoryTrust,
     MemoryWritePolicy,
 )
+from gateway.ports.memory_backend_port import MemoryCapability
 
 QUERY_MAX_LENGTH = 2_000
 # The schema's own bound; the service holds a proposal to ``memory_entry_max_length``.
@@ -344,6 +349,223 @@ class OrganizationMemoryUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     enabled: bool
+
+
+# -- Memory providers: the operator's, each organization's choice and each workspace's --
+
+ProviderSettingValue = str | int | float | bool
+MemoryProviderKind = Literal["builtin", "external"]
+MemoryProviderSource = Literal["deployment", "organization", "workspace"]
+MemoryProviderUnavailableReason = Literal[
+    "provider_removed", "provider_disabled", "locality_not_allowed", "type_not_installed", "credential_unreadable"
+]
+PROVIDER_SETTINGS_MAX = 32
+
+
+class MemoryProviderSettingFieldPublic(BaseModel):
+    """One setting a workspace may choose for a provider type, handed to its backend as it is."""
+
+    name: str
+    label: str
+    kind: Literal["string", "integer", "number", "boolean"]
+    default: ProviderSettingValue
+    description: str
+    minimum: float | None
+    maximum: float | None
+
+
+class MemoryProviderTypePublic(BaseModel):
+    """A kind of memory provider this deployment can connect."""
+
+    type: str
+    label: str
+    description: str
+    default_capabilities: list[MemoryCapability] = Field(
+        description="What a provider of this type is assumed to do until it answers a connection test."
+    )
+    settings: list[MemoryProviderSettingFieldPublic] = Field(description="What a workspace may set for it.")
+    requires_api_base: bool
+    requires_api_key: bool
+
+
+class MemoryProviderPublic(BaseModel):
+    """A memory provider the deployment connected. Its key is never returned, only its last four characters."""
+
+    id: uuid.UUID
+    name: str
+    type: str
+    type_installed: bool = Field(description="Whether this build can reach a provider of its type.")
+    api_base: str | None = Field(description="Its address, with any credential in it left out.")
+    api_key_last4: str | None
+    has_api_key: bool
+    routing_locality: MemoryProviderLocality = Field(
+        description="Where it keeps what it is given, as the operator declared it: local, private or cloud."
+    )
+    enabled: bool
+    is_default: bool = Field(description="Whether every organization that inherits uses it.")
+    capabilities: list[MemoryCapability] = Field(description="What it declared it does beyond the basics.")
+    capabilities_checked_at: datetime | None = Field(
+        description="When it last answered with its capabilities; null while it never has, and its type's are assumed."
+    )
+    organizations: int = Field(description="Organizations that chose it.")
+    workspaces: int = Field(description="Workspaces that chose it.")
+    created_at: datetime
+    updated_at: datetime
+
+
+class MemoryProvidersPublic(BaseModel):
+    """The deployment's memory providers, oldest first, and the types it can connect."""
+
+    data: list[MemoryProviderPublic]
+    types: list[MemoryProviderTypePublic]
+
+
+class MemoryProviderCreate(BaseModel):
+    """Connect a memory provider. Its capabilities are asked of it, not declared here."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=MEMORY_PROVIDER_NAME_MAX_LENGTH)
+    type: str = Field(min_length=1, max_length=MEMORY_PROVIDER_TYPE_MAX_LENGTH)
+    api_base: str | None = Field(default=None, max_length=1024)
+    api_key: str | None = Field(default=None, min_length=1, max_length=4096)
+    routing_locality: MemoryProviderLocality
+    enabled: bool = True
+    is_default: bool = Field(default=False, description="Make it what every inheriting organization uses.")
+
+    @field_validator("name")
+    @classmethod
+    def _trimmed(cls, value: str) -> str:
+        trimmed = value.strip()
+        if not trimmed:
+            raise ValueError("name must not be blank")
+        return trimmed
+
+
+class MemoryProviderUpdate(BaseModel):
+    """Change a memory provider. An omitted field keeps its value, the key included unless the address changes."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(default=None, min_length=1, max_length=MEMORY_PROVIDER_NAME_MAX_LENGTH)
+    api_base: str | None = Field(default=None, max_length=1024)
+    api_key: str | None = Field(default=None, min_length=1, max_length=4096)
+    clear_api_key: bool | None = Field(default=None, description="Remove the stored key.")
+    routing_locality: MemoryProviderLocality | None = None
+    enabled: bool | None = None
+    is_default: bool | None = None
+
+
+class MemoryProviderTestPublic(BaseModel):
+    """What a connection test found. A provider that answered has its capabilities stored."""
+
+    ok: bool
+    capabilities: list[MemoryCapability]
+    message: str | None = Field(description="Why it failed, in words that name no internals.")
+
+
+class EffectiveMemoryProviderPublic(BaseModel):
+    """The provider a level ends up on, which level chose it, and why it cannot serve, where it cannot."""
+
+    kind: MemoryProviderKind = Field(description="builtin: Otari's own memory; external: a connected provider.")
+    provider_id: uuid.UUID | None
+    name: str
+    type: str | None
+    routing_locality: MemoryProviderLocality | None = Field(description="Null for Otari's own memory.")
+    capabilities: list[MemoryCapability]
+    source: MemoryProviderSource = Field(description="The level whose choice this is.")
+    available: bool
+    unavailable_reason: MemoryProviderUnavailableReason | None = Field(
+        description="Why memory is off while this provider is selected. Nothing moves to another provider."
+    )
+    workspace_choice_ignored: bool = Field(
+        description="The workspace chose its own provider, and its organization no longer lets it."
+    )
+
+
+class MemoryProviderOptionPublic(BaseModel):
+    """A provider a level may choose, and whether its organization's localities allow it."""
+
+    kind: MemoryProviderKind
+    provider_id: uuid.UUID | None
+    name: str
+    type: str | None
+    routing_locality: MemoryProviderLocality | None
+    capabilities: list[MemoryCapability]
+    allowed: bool
+
+
+class OrganizationMemoryProviderPublic(BaseModel):
+    """The memory provider an organization's workspaces use, and how far they may choose for themselves."""
+
+    organization_id: uuid.UUID
+    mode: MemoryProviderMode = Field(
+        description="inherit: the deployment's default; builtin: Otari's own memory; external: provider_id."
+    )
+    provider_id: uuid.UUID | None
+    workspaces_choose_provider: bool = Field(description="Whether a workspace may pick a provider of its own.")
+    allowed_localities: list[MemoryProviderLocality] | None = Field(
+        description="The localities a provider must declare to serve the organization; null allows every one."
+    )
+    deployment_default: MemoryProviderOptionPublic = Field(description="What inherit uses.")
+    options: list[MemoryProviderOptionPublic] = Field(description="Otari's own memory first, then each provider on.")
+    effective: EffectiveMemoryProviderPublic
+
+
+class OrganizationMemoryProviderUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    mode: MemoryProviderMode
+    provider_id: uuid.UUID | None = Field(default=None, description="Required with external, ignored otherwise.")
+    workspaces_choose_provider: bool = False
+    allowed_localities: list[MemoryProviderLocality] | None = Field(default=None, min_length=1, max_length=3)
+
+    @model_validator(mode="after")
+    def _external_names_one(self) -> Self:
+        if self.mode == "external" and self.provider_id is None:
+            raise ValueError("provider_id is required with external")
+        return self
+
+
+class WorkspaceMemoryProviderPublic(BaseModel):
+    """The memory provider a workspace runs on, what it may choose among, and its settings for that provider."""
+
+    workspace_id: uuid.UUID
+    mode: MemoryProviderMode = Field(
+        description="inherit: its organization's; builtin: Otari's own memory; external: provider_id."
+    )
+    provider_id: uuid.UUID | None
+    may_choose: bool = Field(description="Whether its organization lets it choose a provider of its own.")
+    organization_provider: EffectiveMemoryProviderPublic = Field(description="What inherit uses.")
+    options: list[MemoryProviderOptionPublic]
+    effective: EffectiveMemoryProviderPublic
+    settings: dict[str, ProviderSettingValue] = Field(
+        description="The effective provider's own settings, defaults filled in; empty for Otari's own memory."
+    )
+    settings_fields: list[MemoryProviderSettingFieldPublic]
+    supported_switches: dict[str, bool] = Field(
+        description="Each memory switch that depends on the provider, and whether the effective one takes it. "
+        "A switch it does not take keeps its value and cannot be changed."
+    )
+
+
+class WorkspaceMemoryProviderUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    mode: MemoryProviderMode
+    provider_id: uuid.UUID | None = Field(default=None, description="Required with external, ignored otherwise.")
+    settings: dict[str, ProviderSettingValue] = Field(
+        default_factory=dict,
+        max_length=PROVIDER_SETTINGS_MAX,
+        description="Settings for the provider the workspace runs on after this change. A setting left out "
+        "keeps its default.",
+    )
+
+    @model_validator(mode="after")
+    def _external_names_one(self) -> Self:
+        if self.mode == "external" and self.provider_id is None:
+            raise ValueError("provider_id is required with external")
+        return self
 
 
 # -- The memory service's side of recall ranking, called by gateways only --

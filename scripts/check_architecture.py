@@ -2636,6 +2636,10 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
         "repository": "gateway/repositories/memory/settings_repository.py",
         "baseline": (),
     },
+    "gateway.models.memory.MemoryProvider": {
+        "repository": "gateway/repositories/memory/provider_repository.py",
+        "baseline": (),
+    },
     "gateway.models.organizations.OrganizationInvitation": {
         "repository": "gateway/repositories/organizations/organization_invitation_repository.py",
         "baseline": (),

@@ -24,6 +24,7 @@ from gateway.exceptions.memory_exceptions import NOT_A_MEMBER
 from gateway.models.api_keys import APIKey
 from gateway.models.tenancy import MANAGEMENT_ROLES
 from gateway.ports.content_key_port import ContentKeyPort
+from gateway.ports.memory_backend_port import MemoryBackend, MemoryBackendError
 from gateway.ports.memory_backend_resolver_port import MemoryBackendResolver
 from gateway.ports.memory_ranking_port import MemoryRankingPort
 from gateway.ports.model_provider_port import ModelProviderPort
@@ -31,11 +32,15 @@ from gateway.repositories.memory import MemoryRepositories
 from gateway.repositories.tenancy import OrganizationMemberRepository, WorkspaceMemberRepository, WorkspaceRepository
 from gateway.services.memory import (
     MemoryAccess,
+    MemoryBackendFactory,
     MemoryCaller,
     MemoryModels,
+    MemoryProviderService,
+    MemoryProviderTypes,
     MemoryService,
     MemoryToolAdmission,
     RecallVectors,
+    SelectedMemoryProvider,
     WorkspaceKeys,
 )
 from gateway.services.tenancy import ManagerChecks, OrganizationService
@@ -70,6 +75,7 @@ def build_memory_service(
     *,
     recall_vectors: RecallVectors | None = None,
     ranking: MemoryRankingPort | None = None,
+    provider_types: MemoryProviderTypes | None = None,
 ) -> MemoryService:
     """Build the memory service on a request's Unit of Work, or the consolidator's own.
 
@@ -77,11 +83,13 @@ def build_memory_service(
     ``db`` is the request's session, for the management checks; the consolidator has no caller to check.
     ``recall_vectors`` is the process's opened embeddings, for automatic recall and erasing what it holds.
     ``ranking`` is the memory service recall and search rank on; None ranks in this process.
+    ``provider_types`` lets a manager's switch change be checked against the workspace's memory provider.
     """
     managers = ManagerChecks(db, OrganizationService(db, membership_listener=None)) if db is not None else None
+    repos = MemoryRepositories.on(uow)
     return MemoryService(
         uow,
-        MemoryRepositories.on(uow),
+        repos,
         keys,
         MemoryModels(config, container.resolve(ModelProviderPort, db, uow=uow)),
         MemoryUsageMeter(uow),
@@ -91,7 +99,61 @@ def build_memory_service(
         recall_vectors=recall_vectors,
         ranking=ranking,
         guardrails=MemoryMandates(config),
+        switch_gate=MemoryProviderService(uow, repos, provider_types, None) if provider_types is not None else None,
     )
+
+
+def default_memory_provider_types() -> MemoryProviderTypes:
+    """The memory provider types this build can connect.
+
+    The registration point for external providers: an adapter for a provider type (``everos``,
+    ``otari-protocol``, ``mem0``) registers its ``MemoryProviderType`` here. None ships yet, so a deployment offers
+    Otari's own memory alone until one does.
+    """
+    return MemoryProviderTypes()
+
+
+def get_memory_provider_types(request: Request) -> MemoryProviderTypes:
+    """This app's memory provider types, built on first use and held for every request."""
+    types: MemoryProviderTypes | None = getattr(request.app.state, "memory_provider_types", None)
+    if types is None:
+        types = default_memory_provider_types()
+        request.app.state.memory_provider_types = types
+    return types
+
+
+def builtin_backend_placeholder(selected: SelectedMemoryProvider) -> MemoryBackend:
+    """PLACEHOLDER until Otari's own memory is an adapter of ``MemoryBackend``: the built-in backend's builder.
+
+    The memory service still serves Otari's own memory directly, so nothing calls this on a request yet. The
+    change that makes the built-in memory an adapter replaces it with a builder over the request's Unit of Work.
+
+    Raises:
+        MemoryBackendError: always.
+    """
+    raise MemoryBackendError("Otari's own memory is not built through a MemoryBackend yet")
+
+
+def build_memory_backend_factory(types: MemoryProviderTypes) -> MemoryBackendFactory:
+    """What builds the backend a workspace's selected memory provider names."""
+    return MemoryBackendFactory(types, builtin_backend_placeholder)
+
+
+def build_memory_provider_service(
+    uow: UnitOfWork, types: MemoryProviderTypes, db: AsyncSession | None = None
+) -> MemoryProviderService:
+    """Build the memory provider service. ``db`` is the request's session, for the management checks."""
+    managers = ManagerChecks(db, OrganizationService(db, membership_listener=None)) if db is not None else None
+    return MemoryProviderService(uow, MemoryRepositories.on(uow), types, managers)
+
+
+def get_memory_provider_service(
+    uow: Annotated[UnitOfWork, Depends(get_unit_of_work)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    types: Annotated[MemoryProviderTypes, Depends(get_memory_provider_types)],
+) -> MemoryProviderService:
+    """The request's memory provider service."""
+    return build_memory_provider_service(uow, types, db)
 
 
 def get_memory_keys(request: Request) -> WorkspaceKeys:
@@ -171,9 +233,19 @@ def get_memory_service(
     container: ContainerDep,
     recall_vectors: Annotated[RecallVectors | None, Depends(get_recall_vectors)],
     ranking: Annotated[MemoryRankingPort | None, Depends(get_memory_ranking)],
+    provider_types: Annotated[MemoryProviderTypes, Depends(get_memory_provider_types)],
 ) -> MemoryService:
     """The request's memory service. The consolidator builds its own through ``build_memory_service``."""
-    return build_memory_service(uow, config, keys, container, db, recall_vectors=recall_vectors, ranking=ranking)
+    return build_memory_service(
+        uow,
+        config,
+        keys,
+        container,
+        db,
+        recall_vectors=recall_vectors,
+        ranking=ranking,
+        provider_types=provider_types,
+    )
 
 
 def get_memory_access(
@@ -263,4 +335,5 @@ def get_memory_tool_admission(
 
 MemoryServiceDep = Annotated[MemoryService, Depends(get_memory_service)]
 MemoryAccessDep = Annotated[MemoryAccess, Depends(get_memory_access)]
+MemoryProviderServiceDep = Annotated[MemoryProviderService, Depends(get_memory_provider_service)]
 MemoryCallerDep = Annotated[MemoryCaller, Depends(get_memory_caller)]

@@ -191,3 +191,59 @@ class MemoryApprovalRefusedError(TenancyValidationError):
 
 class MemoryToolsRefusedError(TenancyForbiddenError):
     """A request asked for memory's tools, and its caller cannot have them. The message says why."""
+
+
+PROVIDER_NOT_FOUND = "No memory provider with that id."
+PROVIDER_IN_USE = (
+    "{name} is chosen by {organizations} organization(s) and {workspaces} workspace(s). "
+    "Have them choose another provider, or switch it off instead, before removing it."
+)
+PROVIDER_IS_DEFAULT = "{name} is the deployment's default memory provider. Make another the default first."
+PROVIDER_CHOICE_LOCKED = (
+    "This workspace's organization chooses its memory provider. Its owners or admins can let workspaces choose."
+)
+SWITCHES_UNSUPPORTED = "{provider} does not support {switches}, so they cannot be changed for this workspace."
+
+
+class MemoryProviderNotFoundError(TenancyNotFoundError):
+    """No stored memory provider has this id."""
+
+    def __init__(self) -> None:
+        super().__init__(PROVIDER_NOT_FOUND)
+
+
+class InvalidMemoryProviderError(TenancyValidationError):
+    """A memory provider, or a level's choice of one, could not work as configured. The message says what."""
+
+    status_code = status.HTTP_422_UNPROCESSABLE_CONTENT
+
+
+class MemoryProviderConflictError(TenancyConflictError):
+    """The provider's name is taken, or another became the default at the same moment."""
+
+
+class MemoryProviderInUseError(TenancyConflictError):
+    """A provider some organization or workspace chose, or the deployment's default, cannot be removed."""
+
+    def __init__(self, name: str, *, organizations: int = 0, workspaces: int = 0, is_default: bool = False) -> None:
+        if is_default:
+            super().__init__(PROVIDER_IS_DEFAULT.format(name=name))
+        else:
+            super().__init__(PROVIDER_IN_USE.format(name=name, organizations=organizations, workspaces=workspaces))
+
+
+class MemoryProviderChoiceLockedError(TenancyForbiddenError):
+    """The workspace's organization does not let its workspaces choose a memory provider."""
+
+    def __init__(self) -> None:
+        super().__init__(PROVIDER_CHOICE_LOCKED)
+
+
+class MemorySwitchesUnsupportedError(TenancyValidationError):
+    """A change to switches the workspace's memory provider does not support. Names the switches."""
+
+    status_code = status.HTTP_422_UNPROCESSABLE_CONTENT
+
+    def __init__(self, provider: str, switches: list[str]) -> None:
+        super().__init__(SWITCHES_UNSUPPORTED.format(provider=provider, switches=", ".join(switches)))
+        self.switches = switches
