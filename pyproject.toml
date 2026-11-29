@@ -15,9 +15,11 @@ description = "otari, an OpenAI-compatible AI gateway"
 requires-python = ">=3.13"
 dependencies = [
     "any-llm-sdk[all]>=1.55.0",
-    # The web search and web fetch libraries, workspace members at any-search/
-    # and any-fetch/. Each may not import the gateway back.
+    # The web search, web fetch and agent memory libraries, workspace members
+    # at any-search/, any-fetch/ and any-memory/. Each may not import the
+    # gateway back.
     "any-fetch",
+    "any-memory",
     "any-search",
     # The built-in guardrail catalog (`services/guardrail_catalog.py`) and the
     # runner that builds an organization's definitions from it
@@ -282,12 +284,13 @@ override-dependencies = [
 ]
 
 [tool.uv.workspace]
-members = ["cli", "any-search", "any-fetch"]
+members = ["cli", "any-search", "any-fetch", "any-memory"]
 
 [tool.uv.sources]
 otari-agent = { workspace = true }
 any-search = { workspace = true }
 any-fetch = { workspace = true }
+any-memory = { workspace = true }
 
 [tool.setuptools]
 package-dir = {"" = "src"}
@@ -324,7 +327,7 @@ gateway = [
 [tool.ruff]
 target-version = "py313"
 line-length = 120
-src = ["src", "cli/src", "any-search/src", "any-fetch/src", "tests", "scripts"]
+src = ["src", "cli/src", "any-search/src", "any-fetch/src", "any-memory/src", "tests", "scripts"]
 # `demo/` is shell scripts; nothing for ruff to do there.
 extend-exclude = ["demo/"]
 
@@ -340,7 +343,7 @@ python_version = "3.13"
 strict = true
 # The libraries' tests and scripts are checked one library at a time (Makefile,
 # typecheck-python), because the two have files of the same names.
-files = ["src", "cli/src", "any-search/src", "any-fetch/src", "tests", "scripts"]
+files = ["src", "cli/src", "any-search/src", "any-fetch/src", "any-memory/src", "tests", "scripts"]
 # Standalone web-search adapters are independent services (own Dockerfile +
 # requirements), not part of the gateway package. They each ship a top-level
 # `app.py`, so type-checking them together trips mypy's duplicate-module guard.

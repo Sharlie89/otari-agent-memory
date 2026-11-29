@@ -9,7 +9,7 @@ help:
 	@printf "  test-integration Run integration tests, across PYTEST_WORKERS workers\n"
 	@printf "       PYTEST_WORKERS defaults to $(PYTEST_WORKERS). One PostgreSQL server serves them all,\n"
 	@printf "       so run only one of these three at a time.\n"
-	@printf "  test-libs Run the any-search and any-fetch tests\n"
+	@printf "  test-libs Run the any-search, any-fetch and any-memory tests\n"
 	@printf "  test-frameworks Run the agent-framework packages and docs pages against a real Otari\n"
 	@printf "  lint Run every linter, fixing what it can (lint-python + lint-web)\n"
 	@printf "  lint-python Run the pre-commit hooks: architecture, migrations, Ruff lint and format\n"
@@ -74,6 +74,7 @@ test-integration:
 test-libs:
 	uv run pytest -v any-search/tests
 	uv run pytest -v any-fetch/tests
+	uv run pytest -v any-memory/tests
 
 # Its own environment and lock (integrations/e2e/README.md), so the frameworks never enter uv.lock.
 test-frameworks:
@@ -126,6 +127,7 @@ typecheck-python:
 	uv run mypy
 	uv run mypy --no-warn-unused-configs any-search/tests any-search/scripts
 	uv run mypy --no-warn-unused-configs any-fetch/tests any-fetch/scripts
+	uv run mypy --no-warn-unused-configs any-memory/tests
 
 typecheck-web: web/node_modules/.install-stamp
 	pnpm --dir web run typecheck
