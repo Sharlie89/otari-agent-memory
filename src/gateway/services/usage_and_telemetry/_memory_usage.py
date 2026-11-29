@@ -6,10 +6,13 @@ implement both on its repository.
 
 import uuid
 from datetime import datetime
+from decimal import Decimal
 
+from gateway.core.metered_pricing import calculate_token_cost
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.repositories.usage_and_telemetry import UsageLogRepository
 from gateway.services.memory import MemoryCallUsage, MemoryModels, ModelUse, SessionUsage
+from gateway.services.pricing_service import find_model_pricing
 
 
 class MemoryUsageMeter:
@@ -58,8 +61,40 @@ class MemoryUsageLedger:
     async def memory_calls(
         self, workspace_id: uuid.UUID, since: datetime, until: datetime
     ) -> dict[str, MemoryCallUsage]:
+        """Memory's own model calls in the window, by endpoint, priced where their model has a rate.
+
+        The usage rows of these calls carry no cost of their own, so each (endpoint, model, provider) group is priced
+        here at the rate in force when the window ends, the way any request is. An endpoint's cost is None where one
+        of its groups has no rate, since a partial sum would read as a smaller bill.
+        """
         async with self._uow:
             totals = await self._usage.endpoint_totals(
                 workspace_id, since=since, until=until, endpoints=MemoryModels.ENDPOINT_PREFIX
             )
-        return {row.endpoint: MemoryCallUsage(row.calls, row.input_tokens, row.output_tokens) for row in totals}
+            costs: dict[str, Decimal | None] = {}
+            for row in totals:
+                rate = await find_model_pricing(self._usage.db, row.provider, row.model, as_of=until)
+                cost = (
+                    None
+                    if rate is None
+                    else calculate_token_cost(
+                        rate,
+                        input_tokens=row.input_tokens,
+                        output_tokens=row.output_tokens,
+                        cache_tokens_included=True,
+                        quantize=False,
+                    )
+                )
+                known = costs.get(row.endpoint, Decimal(0))
+                costs[row.endpoint] = None if cost is None or known is None else known + cost
+        calls: dict[str, MemoryCallUsage] = {}
+        for row in totals:
+            before = calls.get(row.endpoint)
+            cost = costs[row.endpoint]
+            calls[row.endpoint] = MemoryCallUsage(
+                calls=(before.calls if before else 0) + row.calls,
+                input_tokens=(before.input_tokens if before else 0) + row.input_tokens,
+                output_tokens=(before.output_tokens if before else 0) + row.output_tokens,
+                cost=float(cost) if cost is not None else None,
+            )
+        return calls

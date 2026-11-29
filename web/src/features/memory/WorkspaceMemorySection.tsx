@@ -453,7 +453,6 @@ export function WorkspaceMemorySection({
         memory={current}
         canManage={canManage}
         isSaving={save.isPending}
-        onChange={change}
       />
       <div className="flex flex-wrap items-center gap-2">
         <Button

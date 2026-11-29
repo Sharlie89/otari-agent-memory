@@ -19,6 +19,7 @@ from gateway.exceptions.memory_exceptions import (
     MemoryApprovalRefusedError,
     MemoryEntryNotCurrentError,
     MemoryEntryNotFoundError,
+    MemoryExperimentInvalidError,
     MemoryModelUnavailableError,
     MemoryOffError,
     MemoryProposalNotFoundError,
@@ -41,6 +42,8 @@ from gateway.models.memory import (
     MemoryWritePolicy,
 )
 from gateway.models.tenancy import User
+from gateway.ports.memory_backend_port import MemoryBackendError, MemoryContext
+from gateway.ports.memory_backend_resolver_port import MemoryBackendChooser
 from gateway.ports.memory_ranking_port import (
     MemoryRankingError,
     MemoryRankingPort,
@@ -50,14 +53,23 @@ from gateway.ports.memory_ranking_port import (
 )
 from gateway.repositories.memory import MemoryRepositories
 from gateway.services.memory._experiment import (
+    BUILT_IN_PROVIDER,
     MIN_SESSIONS,
+    ActivityEvent,
+    ActivityGroup,
+    ArmActivity,
     ArmSummary,
     Difference,
     ExperimentArm,
+    ExperimentMode,
+    ProviderChoice,
     SessionUsage,
     assign_arm,
     compare,
+    provider_id_of,
+    provider_key,
     summarize,
+    summarize_activity,
 )
 from gateway.services.memory._guardrails import GuardrailsUnavailableError, MandatedGuardrails, MemoryGuardrails
 from gateway.services.memory._keys import WorkspaceKeys
@@ -72,6 +84,7 @@ from gateway.services.memory._models import (
     ModelUse,
     Note,
 )
+from gateway.services.memory._provider_impact import organization_choice
 from gateway.services.memory._ranking import LocalMemoryRanking
 from gateway.services.memory._recall_vectors import RecallVectors
 from gateway.services.memory._scoring import INITIAL_CONFIDENCE, QUARANTINE_FLAGS, confidence, cosine, relevance
@@ -165,6 +178,8 @@ class MemoryCallUsage:
     calls: int
     input_tokens: int
     output_tokens: int
+    # USD at the rate in force when the window ended; None where one of the kind's models has no rate.
+    cost: float | None = None
 
 
 class UsageLedger(Protocol):
@@ -182,6 +197,13 @@ class UsageLedger(Protocol):
 
 
 @dataclass(frozen=True)
+class ProviderOverride:
+    """A provider an experiment serves one session from; ``provider_id`` None is Otari's own memory."""
+
+    provider_id: uuid.UUID | None
+
+
+@dataclass(frozen=True)
 class MemoryCaller:
     """Who is asking, as their credential names them: never as a tool argument says."""
 
@@ -194,6 +216,10 @@ class MemoryCaller:
     api_key_id: str | None = None
     session_id: str | None = None
     model: str | None = None
+    # The provider an experiment sends this session to instead of the workspace's own; None is the workspace's.
+    # ``MemoryAccess`` serves the call from it through the same checks as any call, and the chooser holds it to
+    # what the workspace could choose.
+    provider: "ProviderOverride | None" = None
 
 
 @dataclass(frozen=True)
@@ -233,13 +259,16 @@ class MemoryOffer:
     """What a request through the gateway may get: memory's tools when it asks, or whether it asks or not.
 
     ``auto_recall`` hands it what memory holds on its newest turn, unasked. ``arm`` is the experiment's arm its
-    session is in; the control arm gets none of it.
+    session is in; the control arm gets none of it. ``provider`` is the provider the arm overrides the workspace's
+    own with, and ``provider_label`` the provider the arm is served by, as the report names it.
     """
 
     on: bool
     every_request: bool
     auto_recall: bool = False
     arm: ExperimentArm | None = None
+    provider: ProviderOverride | None = None
+    provider_label: str = BUILT_IN_PROVIDER
 
 
 @dataclass(frozen=True)
@@ -285,6 +314,9 @@ class WorkspaceMemory:
     experiment_holdout_percent: int
     experiment_started_at: datetime | None
     experiment_ended_at: datetime | None
+    # The providers of the last provider comparison, None for any other experiment.
+    experiment_baseline_provider: str | None
+    experiment_challenger_provider: str | None
     tombstone_days: int
     entries: dict[str, int]
     # Proposals the consolidator has yet to decide, those an admin approved included; and the shared ones it held
@@ -327,26 +359,87 @@ class SwitchChange:
 
 
 @dataclass(frozen=True)
-class ExperimentReport:
-    """The savings experiment of one workspace: each arm's sessions, and what memory changed, net of its own calls."""
+class ExperimentStart:
+    """What a manager asks an experiment to be.
 
+    ``challenger_provider`` set makes it a provider comparison, whose ``holdout_percent`` may be 0. Left out, it
+    is memory against none, and the holdout is what it serves without memory.
+    """
+
+    holdout_percent: int = 0
+    challenger_provider: str | None = None
+
+
+@dataclass(frozen=True)
+class ExperimentReport:
+    """The experiment of one workspace: each arm's sessions and provider activity, net of memory's own calls.
+
+    In ``memory_vs_none`` the arms are ``control`` and ``memory``. In ``provider_comparison`` ``memory`` is arm A,
+    the workspace's own provider, ``challenger`` is arm B, and ``control`` is the optional holdout.
+    """
+
+    mode: ExperimentMode | None
     holdout_percent: int
     started_at: datetime | None
     ended_at: datetime | None
+    baseline_provider: str | None
+    challenger_provider: str | None
     control: ArmSummary
     memory: ArmSummary
-    # Tokens and cost per session, the memory arm's mean less the control arm's; None until each arm has enough.
+    challenger: ArmSummary | None
+    # Tokens and cost per session, memory (arm A) less control; None until each arm has enough.
     tokens: Difference | None
     cost: Difference | None
-    # Memory's own model calls since the experiment began, by kind, which a memory session costs on top.
+    # The challenger (arm B) less memory (arm A), in a provider comparison.
+    provider_tokens: Difference | None
+    provider_cost: Difference | None
+    # Memory's own model calls since the experiment began, by kind, which the sessions of the arms Otari's own
+    # memory serves cost on top.
     memory_calls: dict[str, MemoryCallUsage]
     memory_call_tokens_per_session: float
+    memory_call_cost_per_session: float | None
+    # Whether the cost differences include memory's own model calls; false where one of them has no rate.
+    cost_includes_memory_calls: bool
     # How often automatic recall found something, and searches agents ran, since the experiment began.
     recalls: int
     recalls_with_results: int
     searches: int
+    # What each arm's provider did, by arm, from the events recorded for sessions in an arm.
+    activity: list[ArmActivity]
+    # Providers a comparison may be started against, and the one arm A is served by now.
+    current_provider: ProviderChoice
+    available_providers: list[ProviderChoice]
+    # Why a comparison cannot start, where no provider is offered.
+    comparison_blocked: "ComparisonBlocked | None"
+    comparison_blocked_message: str | None
     # Sessions each arm needs before its difference is reported.
     min_sessions: int = MIN_SESSIONS
+
+
+ComparisonBlocked = Literal["workspaces_may_not_choose", "no_other_provider", "unavailable"]
+
+COMPARISON_BLOCKED: dict[ComparisonBlocked, str] = {
+    "workspaces_may_not_choose": (
+        "This workspace's organization does not let workspaces choose a memory provider, so there is none to compare "
+        "with. An organization owner or admin can allow it."
+    ),
+    "no_other_provider": "No other memory provider is connected for this workspace to compare with.",
+    "unavailable": "The memory providers could not be read. Try again later.",
+}
+COMPARISON_NOT_OFFERED = "That memory provider cannot be compared in this workspace."
+
+
+@dataclass(frozen=True)
+class _Comparison:
+    """What a provider comparison may pick from, and why it may pick nothing."""
+
+    current: ProviderChoice
+    available: list[ProviderChoice]
+    blocked: ComparisonBlocked | None
+
+    @property
+    def message(self) -> str | None:
+        return COMPARISON_BLOCKED[self.blocked] if self.blocked else None
 
 
 @dataclass(frozen=True)
@@ -377,6 +470,7 @@ class MemoryService:
         managers: WorkspaceManagers | None,
         *,
         ledger: UsageLedger | None = None,
+        chooser: Callable[[], MemoryBackendChooser] | None = None,
         recall_vectors: RecallVectors | None = None,
         ranking: MemoryRankingPort | None = None,
         guardrails: MemoryGuardrails | None = None,
@@ -393,6 +487,8 @@ class MemoryService:
         self._config = config
         self._managers = managers
         self._ledger = ledger
+        # Which providers the workspace could compare, asked of the one resolver that serves every memory call.
+        self._chooser = chooser
         # Ranking in this process, over the embeddings it opened and shares with every request of the process
         # (``recall_vectors``; None opens them each turn). A memory service ranks with this one.
         self._local_ranking = LocalMemoryRanking(uow, self._store, recall_vectors)
@@ -618,12 +714,25 @@ class MemoryService:
             if await self._switches_if_on(caller.workspace_id) is None or settings is None:
                 return MemoryOffer(on=False, every_request=False)
             running = settings.experiment_started_at if settings.experiment_ended_at is None else None
-            arm = assign_arm(caller.workspace_id, running, session_label, settings.experiment_holdout_percent)
+            challenger = settings.experiment_challenger_provider
+            arm = assign_arm(
+                caller.workspace_id,
+                running,
+                session_label,
+                settings.experiment_holdout_percent,
+                compares_providers=challenger is not None,
+            )
+            labels = {
+                "challenger": challenger,
+                "memory": settings.experiment_baseline_provider,
+            }
             return MemoryOffer(
                 on=True,
                 every_request=settings.offer_to_every_request,
                 auto_recall=settings.auto_recall,
                 arm=arm,
+                provider=ProviderOverride(provider_id_of(challenger)) if arm == "challenger" and challenger else None,
+                provider_label=labels.get(arm or "") or BUILT_IN_PROVIDER,
             )
 
     async def recall(self, caller: MemoryCaller, query: str, *, context: str | None = None) -> list[Recalled]:
@@ -842,6 +951,7 @@ class MemoryService:
                 await self._switch_gate.check_switches(
                     organization_id, workspace_id, before, dataclasses.asdict(change)
                 )
+            experiment, experiment_providers = self._experiment_for_switches(current, change.experiment_holdout_percent)
             await self._repos.settings.put(
                 workspace_id,
                 organization_id=organization_id,
@@ -855,63 +965,274 @@ class MemoryService:
                 recall_min_similarity=change.recall_min_similarity,
                 recall_max_entries=change.recall_max_entries,
                 rerank=(change.recall_rerank, change.recall_min_relevance, change.recall_rerank_skip_similarity),
-                experiment=self._experiment_after(current, change.experiment_holdout_percent),
+                experiment=experiment,
+                experiment_providers=experiment_providers,
                 tombstone_days=change.tombstone_days,
             )
             return await self._workspace_memory(workspace_id, organization_id)
 
+    async def start_experiment(self, user: User, workspace_id: uuid.UUID, start: ExperimentStart) -> None:
+        """Start the workspace's experiment, dealing its sessions afresh; one running with this spec keeps running.
+
+        Memory against none serves ``holdout_percent`` (1 to 50) of sessions without memory. A provider comparison
+        serves half of the rest from ``challenger_provider``, which must be one the directory offers, and may hold
+        out 0 to 50 percent beside. Either replaces an experiment that ran before.
+
+        Raises:
+            MemoryOffError: the workspace has not turned memory on.
+            MemoryExperimentInvalidError: the holdout is out of range, or the challenger is not a provider the
+                workspace may compare.
+        """
+        organization_id = await self._managers_or_fail().require_manager(user, workspace_id)
+        async with self._uow:
+            settings = await self._repos.settings.of_workspace(workspace_id)
+        if settings is None or not settings.enabled:
+            raise MemoryOffError
+        challenger = start.challenger_provider
+        if not 0 <= start.holdout_percent <= 50 or (challenger is None and start.holdout_percent < 1):
+            raise MemoryExperimentInvalidError(
+                "Hold out 1 to 50 percent of sessions without memory, or 0 to 50 beside a provider comparison."
+            )
+        baseline: str | None = None
+        if challenger is not None:
+            comparison = await self._comparison(organization_id, workspace_id)
+            if challenger not in {choice.id for choice in comparison.available}:
+                raise MemoryExperimentInvalidError(
+                    COMPARISON_BLOCKED[comparison.blocked] if comparison.blocked else COMPARISON_NOT_OFFERED
+                )
+            baseline = comparison.current.id
+        async with self._uow:
+            current = await self._repos.settings.of_workspace(workspace_id)
+            if current is None or not current.enabled:
+                raise MemoryOffError
+            same = (
+                current.experiment_ended_at is None
+                and current.experiment_started_at is not None
+                and current.experiment_holdout_percent == start.holdout_percent
+                and current.experiment_challenger_provider == challenger
+            )
+            window = (
+                (start.holdout_percent, current.experiment_started_at, None)
+                if same
+                else (start.holdout_percent, self._now(), None)
+            )
+            providers = (current.experiment_baseline_provider, challenger) if same else (baseline, challenger)
+            await self._repos.settings.set_experiment(
+                workspace_id, organization_id=organization_id, experiment=window, experiment_providers=providers
+            )
+        logger.info(
+            "Memory experiment (%s) started in workspace %s by %s",
+            "provider comparison" if challenger else "memory vs none",
+            workspace_id,
+            user.id,
+        )
+
+    async def stop_experiment(self, user: User, workspace_id: uuid.UUID) -> None:
+        """Stop the running experiment and keep its window, so its results still read. None running changes nothing."""
+        organization_id = await self._managers_or_fail().require_manager(user, workspace_id)
+        async with self._uow:
+            current = await self._repos.settings.of_workspace(workspace_id)
+            if current is None or current.experiment_started_at is None or current.experiment_ended_at is not None:
+                return
+            await self._repos.settings.set_experiment(
+                workspace_id,
+                organization_id=organization_id,
+                experiment=(current.experiment_holdout_percent, current.experiment_started_at, self._now()),
+                experiment_providers=(current.experiment_baseline_provider, current.experiment_challenger_provider),
+            )
+
+    async def record_activity(
+        self, caller: MemoryCaller, arm: ExperimentArm, provider: str, event: ActivityEvent
+    ) -> None:
+        """Keep one call a session's provider answered, for the report. It carries no content."""
+        async with self._uow:
+            await self._repos.provider_events.record(
+                caller.workspace_id,
+                arm=arm,
+                provider=provider,
+                operation=event.operation,
+                outcome=event.outcome,
+                results=event.results,
+                write_state=event.write_state,
+                latency_ms=event.latency_ms,
+            )
+
     async def experiment_report(self, user: User, workspace_id: uuid.UUID) -> ExperimentReport:
-        """The workspace's savings experiment: the running one, or the last one once it stopped.
+        """The workspace's experiment: the running one, or the last one once it stopped.
 
         Only sessions and calls inside its window are counted. Reading it takes a manager.
+
+        Memory's own model calls are charged to the sessions of the arms Otari's own memory serves, as a mean per
+        session, for tokens and cost alike: they have no session of their own, since embedding and consolidation
+        run beside the request. A provider Otari does not run bills its own calls elsewhere, so its arm is charged
+        none.
         """
-        await self._managers_or_fail().require_manager(user, workspace_id)
+        organization_id = await self._managers_or_fail().require_manager(user, workspace_id)
         if self._ledger is None:
             msg = "this memory service was built without a usage ledger"
             raise RuntimeError(msg)
+        comparison = await self._comparison(organization_id, workspace_id)
+        current_provider, available = comparison.current, comparison.available
         async with self._uow:
             settings = await self._repos.settings.of_workspace(workspace_id)
+        empty = summarize([])
         if settings is None or settings.experiment_started_at is None:
-            empty = summarize([])
-            return ExperimentReport(0, None, None, empty, empty, None, None, {}, 0.0, 0, 0, 0)
+            return ExperimentReport(
+                mode=None,
+                holdout_percent=0,
+                started_at=None,
+                ended_at=None,
+                baseline_provider=None,
+                challenger_provider=None,
+                control=empty,
+                memory=empty,
+                challenger=None,
+                tokens=None,
+                cost=None,
+                provider_tokens=None,
+                provider_cost=None,
+                memory_calls={},
+                memory_call_tokens_per_session=0.0,
+                memory_call_cost_per_session=None,
+                cost_includes_memory_calls=True,
+                recalls=0,
+                recalls_with_results=0,
+                searches=0,
+                activity=[],
+                current_provider=current_provider,
+                available_providers=available,
+                comparison_blocked=comparison.blocked,
+                comparison_blocked_message=comparison.message,
+            )
         holdout, started_at, ended_at = (
             settings.experiment_holdout_percent,
             settings.experiment_started_at,
             settings.experiment_ended_at,
         )
+        baseline, challenger_provider = settings.experiment_baseline_provider, settings.experiment_challenger_provider
+        compares = challenger_provider is not None
         until = ended_at or self._now()
         sessions = await self._ledger.sessions(workspace_id, started_at, until)
         calls = await self._ledger.memory_calls(workspace_id, started_at, until)
-        arms: dict[ExperimentArm, list[SessionUsage]] = {"control": [], "memory": []}
+        arms: dict[ExperimentArm, list[SessionUsage]] = {"control": [], "memory": [], "challenger": []}
         for label, usage in sessions.items():
-            arm = assign_arm(workspace_id, started_at, label, holdout)
+            arm = assign_arm(workspace_id, started_at, label, holdout, compares_providers=compares)
             if arm is not None:
                 arms[arm].append(usage)
-        control, with_memory = arms["control"], arms["memory"]
+
+        # Memory's own calls fall on the sessions of the arms Otari's own memory serves.
+        metered: set[ExperimentArm] = set()
+        if baseline in (None, BUILT_IN_PROVIDER):
+            metered.add("memory")
+        if challenger_provider == BUILT_IN_PROVIDER:
+            metered.add("challenger")
+        charged = sum(len(arms[arm]) for arm in metered)
         call_tokens = sum(use.input_tokens + use.output_tokens for use in calls.values())
-        per_session = call_tokens / len(with_memory) if with_memory else 0.0
+        call_costs = [use.cost for use in calls.values()]
+        priced = all(cost is not None for cost in call_costs)
+        token_share = call_tokens / charged if charged else 0.0
+        cost_share = sum(cost or 0.0 for cost in call_costs) / charged if charged else 0.0
+        every_session_priced = all(s.cost is not None for group in arms.values() for s in group)
+
+        def difference(
+            first: ExperimentArm, second: ExperimentArm, measure: Literal["tokens", "cost"]
+        ) -> Difference | None:
+            if measure == "cost" and not (every_session_priced and priced):
+                return None
+            share = token_share if measure == "tokens" else cost_share
+
+            def values(arm: ExperimentArm) -> list[float]:
+                extra = share if arm in metered else 0.0
+                return [(s.tokens if measure == "tokens" else s.cost or 0.0) + extra for s in arms[arm]]
+
+            return compare(values(first), values(second))
+
         async with self._uow:
             reads = await self._repos.reads.count_by_tool(workspace_id, since=started_at, until=until)
+            totals = await self._repos.provider_events.totals(workspace_id, since=started_at, until=until)
+        groups = [ActivityGroup(*row) for row in totals]
+        labels: dict[ExperimentArm, str | None] = {
+            "memory": baseline or BUILT_IN_PROVIDER,
+            "challenger": challenger_provider,
+        }
+        shown: tuple[ExperimentArm, ...] = ("memory", "challenger") if compares else ("memory",)
         recall_calls = calls.get(RECALL_ENDPOINT)
         return ExperimentReport(
+            mode="provider_comparison" if compares else "memory_vs_none",
             holdout_percent=holdout,
             started_at=started_at,
             ended_at=ended_at,
-            control=summarize(control),
-            memory=summarize(with_memory),
-            # A memory session is charged its share of memory's own calls, so the difference is net of them.
-            tokens=compare([s.tokens for s in control], [s.tokens + per_session for s in with_memory]),
-            cost=(
-                compare([s.cost or 0.0 for s in control], [s.cost or 0.0 for s in with_memory])
-                if all(s.cost is not None for s in (*control, *with_memory))
-                else None
-            ),
+            baseline_provider=baseline,
+            challenger_provider=challenger_provider,
+            control=summarize(arms["control"]),
+            memory=summarize(arms["memory"]),
+            challenger=summarize(arms["challenger"]) if compares else None,
+            tokens=difference("control", "memory", "tokens") if holdout > 0 else None,
+            cost=difference("control", "memory", "cost") if holdout > 0 else None,
+            provider_tokens=difference("memory", "challenger", "tokens") if compares else None,
+            provider_cost=difference("memory", "challenger", "cost") if compares else None,
             memory_calls=calls,
-            memory_call_tokens_per_session=per_session,
+            memory_call_tokens_per_session=token_share,
+            memory_call_cost_per_session=cost_share if priced else None,
+            cost_includes_memory_calls=every_session_priced and priced,
             recalls=recall_calls.calls if recall_calls is not None else 0,
             recalls_with_results=reads.get(RECALL_TOOL, 0),
             searches=reads.get(SEARCH_TOOL, 0),
+            activity=[summarize_activity(arm, labels[arm], groups) for arm in shown],
+            current_provider=current_provider,
+            available_providers=available,
+            comparison_blocked=comparison.blocked,
+            comparison_blocked_message=comparison.message,
         )
+
+    async def _comparison(self, organization_id: uuid.UUID, workspace_id: uuid.UUID) -> "_Comparison":
+        """The provider the workspace runs on, the ones it could compare it with, and why there are none.
+
+        Asked of the resolver, which holds each provider to what the workspace could choose, so an experiment
+        offers exactly what choosing it would allow. Where it offers none, the organization's own setting
+        tells whether that is its policy or only that no other provider is connected.
+        """
+        own = ProviderChoice(BUILT_IN_PROVIDER, "Otari memory")
+        if self._chooser is None:
+            return _Comparison(own, [], "no_other_provider")
+        chooser = self._chooser()
+        try:
+            choices = await chooser.choices(MemoryContext(organization_id, workspace_id, member_id=None))
+        except MemoryBackendError:
+            logger.warning("The memory providers an experiment may compare could not be read")
+            return _Comparison(own, [], "unavailable")
+        current = ProviderChoice(provider_key(choices.current.provider_id), choices.current.name)
+        available = [ProviderChoice(provider_key(each.provider_id), each.name) for each in choices.challengers]
+        if available:
+            return _Comparison(current, available, None)
+        async with self._uow:
+            organization = organization_choice(await self._repos.organizations.of_organization(organization_id))
+        return _Comparison(
+            current, [], "no_other_provider" if organization.workspaces_choose else "workspaces_may_not_choose"
+        )
+
+    def _experiment_for_switches(
+        self, current: MemoryWorkspaceSettings | None, holdout_percent: int
+    ) -> tuple[tuple[int, datetime | None, datetime | None], tuple[str | None, str | None]]:
+        """The experiment window and providers a switches change leaves.
+
+        A switches change names a holdout whatever else it changes, so one that leaves the holdout out would stop
+        a provider comparison it never meant to touch: a running one is left to its own routes.
+        """
+        providers = (
+            (current.experiment_baseline_provider, current.experiment_challenger_provider)
+            if current is not None
+            else (None, None)
+        )
+        if (
+            current is not None
+            and current.experiment_challenger_provider is not None
+            and current.experiment_ended_at is None
+        ):
+            return (current.experiment_holdout_percent, current.experiment_started_at, None), providers
+        window = self._experiment_after(current, holdout_percent)
+        same_experiment = current is not None and window[1] == current.experiment_started_at
+        return window, providers if same_experiment else (None, None)
 
     def _experiment_after(
         self, current: MemoryWorkspaceSettings | None, holdout_percent: int
@@ -947,6 +1268,7 @@ class MemoryService:
             entries = await self._repos.entries.delete_all(workspace_id)
             proposals = await self._repos.proposals.delete_all(workspace_id)
             reads = await self._repos.reads.delete_all(workspace_id)
+            await self._repos.provider_events.delete_all(workspace_id)
             tombstones = await self._repos.tombstones.delete_all(workspace_id)
             keys = await self._repos.keys.delete_all(workspace_id)
         self._keys.forget(keys)
@@ -1229,6 +1551,8 @@ class MemoryService:
             ),
             experiment_started_at=settings.experiment_started_at if settings is not None else None,
             experiment_ended_at=settings.experiment_ended_at if settings is not None else None,
+            experiment_baseline_provider=settings.experiment_baseline_provider if settings is not None else None,
+            experiment_challenger_provider=settings.experiment_challenger_provider if settings is not None else None,
             tombstone_days=settings.tombstone_days if settings is not None else DEFAULT_TOMBSTONE_DAYS,
             entries=await self._repos.entries.count_by_status(workspace_id),
             proposals_waiting=await self._repos.proposals.count_pending(workspace_id),
@@ -1261,6 +1585,9 @@ class MemoryService:
             )
             reads = await self._repos.reads.delete_older(
                 workspace_id, read_before=now - timedelta(days=self._config.memory_read_retention_days)
+            )
+            await self._repos.provider_events.delete_older(
+                workspace_id, created_before=now - timedelta(days=self._config.memory_read_retention_days)
             )
             tombstones = await self._repos.tombstones.delete_expired(workspace_id, now=now)
             in_use = await self._repos.entries.key_ids_in_use(workspace_id)

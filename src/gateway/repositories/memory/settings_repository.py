@@ -41,13 +41,15 @@ class SettingsRepository(BaseRepository[MemoryWorkspaceSettings, Never, Never]):
         recall_max_entries: int,
         rerank: tuple[bool, float, float | None],
         experiment: tuple[int, datetime | None, datetime | None],
+        experiment_providers: tuple[str | None, str | None] = (None, None),
         tombstone_days: int,
     ) -> MemoryWorkspaceSettings:
         """Stage the workspace's switches, creating its row the first time.
 
         ``rerank`` is whether recall checks relevance, the score an entry must reach, and the similarity past
         which the check is skipped (None: never). ``experiment`` is the
-        savings experiment's holdout, start and end.
+        savings experiment's holdout, start and end, and ``experiment_providers`` the provider ids arm A and arm B of
+        a provider comparison are served by (both None for any other experiment).
         """
         row = await self.of_workspace(workspace_id)
         if row is None:
@@ -65,7 +67,29 @@ class SettingsRepository(BaseRepository[MemoryWorkspaceSettings, Never, Never]):
         row.recall_max_entries = recall_max_entries
         row.recall_rerank, row.recall_min_relevance, row.recall_rerank_skip_similarity = rerank
         row.experiment_holdout_percent, row.experiment_started_at, row.experiment_ended_at = experiment
+        row.experiment_baseline_provider, row.experiment_challenger_provider = experiment_providers
         row.tombstone_days = tombstone_days
+        await self.db.flush()
+        return row
+
+    async def set_experiment(
+        self,
+        workspace_id: uuid.UUID,
+        *,
+        organization_id: uuid.UUID,
+        experiment: tuple[int, datetime | None, datetime | None],
+        experiment_providers: tuple[str | None, str | None],
+    ) -> MemoryWorkspaceSettings:
+        """Stage the savings experiment alone, leaving every other switch as it is.
+
+        Creates the workspace's row with the defaults the first time, which is memory off.
+        """
+        row = await self.of_workspace(workspace_id)
+        if row is None:
+            row = MemoryWorkspaceSettings(workspace_id=workspace_id, organization_id=organization_id)
+            self.db.add(row)
+        row.experiment_holdout_percent, row.experiment_started_at, row.experiment_ended_at = experiment
+        row.experiment_baseline_provider, row.experiment_challenger_provider = experiment_providers
         await self.db.flush()
         return row
 

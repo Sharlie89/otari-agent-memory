@@ -1,6 +1,8 @@
 """What memory one request through the gateway gets: its tools, automatic recall, and its experiment arm."""
 
 import asyncio
+import dataclasses
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from functools import partial
@@ -10,6 +12,7 @@ from gateway.core.database import DATABASE_ERRORS, describe_database_error
 from gateway.core.unit_of_work import UnitOfWork, create_unit_of_work
 from gateway.exceptions import TenancyError
 from gateway.exceptions.memory_exceptions import (
+    BACKEND_UNAVAILABLE,
     MEMORY_OFF,
     NO_READ_SCOPE,
     NOT_A_MEMBER,
@@ -19,11 +22,20 @@ from gateway.exceptions.memory_exceptions import (
 from gateway.log_config import logger
 from gateway.models.api_keys import APIKey
 from gateway.services.memory._access import MemoryAccess
-from gateway.services.memory._experiment import ExperimentArm
+from gateway.services.memory._experiment import (
+    ActivityEvent,
+    ActivityOperation,
+    ActivityWriteState,
+    ExperimentArm,
+)
 from gateway.services.memory._service import MemoryCaller
-from gateway.services.memory._tool_backend import MemoryToolBackend
+from gateway.services.memory._tool_backend import MemoryToolBackend, RunMemoryTool
 from gateway.services.memory._tools import MemoryTools, ToolOutcome
 from gateway.types.key_scope import KeyScope
+
+# The tools whose calls an experiment counts, and what each is.
+_TOOL_OPERATIONS: dict[str, ActivityOperation] = {"memory_search": "search", "memory_propose": "add"}
+_WRITE_STATES: frozenset[str] = frozenset({"accepted", "pending", "held"})
 
 
 class CallerLookup(Protocol):
@@ -48,6 +60,21 @@ class AdmittedMemory:
     arm: ExperimentArm | None
 
 
+def _since(started: float) -> int:
+    return max(0, round((time.monotonic() - started) * 1000))
+
+
+def _tool_event(operation: ActivityOperation, outcome: ToolOutcome, latency_ms: int) -> ActivityEvent:
+    """What a search or write answered: how many results, or what became of the write."""
+    data = outcome.data if isinstance(outcome.data, dict) else {}
+    if operation == "search":
+        found = data.get("results")
+        return ActivityEvent("search", "ok", latency_ms, results=len(found) if isinstance(found, list) else 0)
+    state = data.get("state")
+    write: ActivityWriteState = state if state in _WRITE_STATES else "accepted"
+    return ActivityEvent("add", "ok", latency_ms, write_state=write)
+
+
 class MemoryToolAdmission:
     """Decides whether a request through the gateway gets memory's tools, and builds them for its caller.
 
@@ -57,6 +84,10 @@ class MemoryToolAdmission:
 
     ``build_access`` builds Otari's side of memory on a Unit of Work, over the backend the workspace's memory is
     kept in, and ``caller_for`` resolves a key's caller.
+
+    A session in an experiment arm has what its provider answers recorded for the report: recalls, searches and
+    writes with their outcome and latency, and a call that failed or ran out of time as a fallback. A session in
+    the challenger arm is served from the challenger by the same ``MemoryAccess``, its caller naming the provider.
     """
 
     # Longest automatic recall may hold a request up, embedding included.
@@ -103,28 +134,83 @@ class MemoryToolAdmission:
             return None
         if offer.arm == "control":
             return AdmittedMemory(tools=None, recall=None, arm="control")
-        tools = MemoryToolBackend(caller, self._run) if asked or offer.every_request else None
-        recall = partial(self._recall, caller) if offer.auto_recall else None
-        if tools is None and recall is None and offer.arm is None:
+        if offer.provider is not None:
+            caller = dataclasses.replace(caller, provider=offer.provider)
+        arm, provider = offer.arm, offer.provider_label
+        tools = MemoryToolBackend(caller, self._measured_run(arm, provider)) if asked or offer.every_request else None
+        recall = partial(self._recall, caller, arm=arm, provider=provider) if offer.auto_recall else None
+        if tools is None and recall is None and arm is None:
             return None
-        return AdmittedMemory(tools=tools, recall=recall, arm=offer.arm)
+        return AdmittedMemory(tools=tools, recall=recall, arm=arm)
+
+    def _measured_run(self, arm: ExperimentArm | None, provider: str) -> RunMemoryTool:
+        """Memory's tool calls, with each search and write of a session in an arm recorded for the report."""
+
+        async def measured(caller: MemoryCaller, name: str, arguments: dict[str, Any]) -> ToolOutcome | None:
+            operation = _TOOL_OPERATIONS.get(name)
+            started = time.monotonic()
+            outcome = await self._run(caller, name, arguments)
+            if arm is None or operation is None or outcome is None:
+                return outcome
+            # A backend that did not answer reaches an agent as this message: that is a fallback.
+            failed = outcome.error == BACKEND_UNAVAILABLE
+            if outcome.error is None or failed:
+                event = (
+                    ActivityEvent(operation, "error", _since(started))
+                    if failed
+                    else _tool_event(operation, outcome, _since(started))
+                )
+                await self._record(caller, arm, provider, event)
+            return outcome
+
+        return measured
 
     async def _run(self, caller: MemoryCaller, name: str, arguments: dict[str, Any]) -> ToolOutcome | None:
         # A Unit of Work per call: the request's own session is released before the provider is called.
         async with create_unit_of_work() as uow:
             return await MemoryTools(self._build_access(uow)).call(caller, name, arguments)
 
-    async def _recall(self, caller: MemoryCaller, query: str, context: str | None) -> tuple[str | None, int]:
+    async def _recall(
+        self,
+        caller: MemoryCaller,
+        query: str,
+        context: str | None,
+        *,
+        arm: ExperimentArm | None = None,
+        provider: str = "",
+    ) -> tuple[str | None, int]:
         # Best effort: a request is served without what memory holds rather than failed or held up for it.
+        started = time.monotonic()
+        failure: ActivityEvent | None = None
         try:
             async with asyncio.timeout(self.RECALL_BUDGET_S), create_unit_of_work() as uow:
-                return await MemoryTools(self._build_access(uow)).recall_for_turn(caller, query, context)
+                text, count = await MemoryTools(self._build_access(uow)).recall_for_turn(caller, query, context)
         except TimeoutError:
             logger.warning("Automatic recall took longer than %ss; the request goes without it", self.RECALL_BUDGET_S)
+            failure = ActivityEvent("recall", "timeout", _since(started))
         except MemoryUnavailableError:
             logger.warning("Automatic recall's memory backend did not answer; the request goes without it")
+            failure = ActivityEvent("recall", "error", _since(started))
         except TenancyError as exc:
             logger.info("Automatic recall found nothing to hand over: %s", exc.message)
+            failure = ActivityEvent("recall", "error", _since(started))
         except DATABASE_ERRORS as exc:
             logger.warning("Automatic recall failed on the database: %s", describe_database_error(exc))
-        return None, 0
+            failure = ActivityEvent("recall", "error", _since(started))
+        if failure is not None:
+            await self._record(caller, arm, provider, failure)
+            return None, 0
+        await self._record(caller, arm, provider, ActivityEvent("recall", "ok", _since(started), results=count))
+        return text, count
+
+    async def _record(
+        self, caller: MemoryCaller, arm: ExperimentArm | None, provider: str, event: ActivityEvent
+    ) -> None:
+        """Keep an event for the experiment report; it never fails the request it measures."""
+        if arm is None:
+            return
+        try:
+            async with create_unit_of_work() as uow:
+                await self._build_access(uow).record_activity(caller, arm, provider, event)
+        except DATABASE_ERRORS as exc:
+            logger.warning("A memory experiment event was not kept: %s", describe_database_error(exc))

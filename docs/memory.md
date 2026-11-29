@@ -301,7 +301,12 @@ What it counts, and what it does not:
   that names no session gets memory as usual and is left out of the comparison.
 - Tokens are input and output per session, cached input counted once, and the
   memory arm is charged its share of memory's own model calls (embedding, recall
-  and consolidation), so the change is net of them.
+  and consolidation), so the change is net of them. **Behavior change:** cost
+  is now net of them too, in both kinds of experiment. It used to be compared
+  without memory's own calls, which flattered memory. The usage rows of those calls
+  carry tokens and no cost, so Otari prices each model's tokens at the rate in force
+  when the window ends. Where one has no rate the report says the cost leaves memory's
+  calls out (`cost_includes_memory_calls` is `false`) rather than show a smaller bill.
 - The change is shown once each arm has 20 sessions; until then sessions vary too
   much to tell memory's effect from chance. It is marked conclusive only when its
   interval leaves out no change at all.
@@ -309,6 +314,51 @@ What it counts, and what it does not:
   and counts from then.
 
 The same report is `GET /api/v1/workspaces/{workspace_id}/memory/experiment`.
+`PUT` on that path starts an experiment (`holdout_percent`, and `challenger_provider`
+for a provider comparison) and `DELETE` stops it, keeping its results. Changing the
+workspace's switches never stops a running provider comparison; those two routes own
+it.
+
+### Compare memory providers
+
+Otari's own memory is one provider among those a deployment connects. To choose
+between two, run the same experiment between them. In the **Memory** tab choose
+**Two memory providers**, pick the challenger, and optionally also hold out a share
+of sessions without memory (0%, 10% or 20%) as a baseline.
+
+The challenger is a provider the workspace could [choose](#choose-a-memory-provider)
+itself: one the organization allows, in a locality it allows, that is switched on and
+reachable by this build. Otari's own memory can challenge a workspace that runs on a
+connected provider. Where the organization does not let workspaces choose a provider,
+none is offered: the panel and `GET .../memory/experiment` say so
+(`comparison_blocked` is `workspaces_may_not_choose`, with the reason in words in
+`comparison_blocked_message`), and starting a comparison answers 422 with the same
+words. An organization owner or admin can allow it. `no_other_provider` says none other
+is connected or allowed, and `unavailable` that the providers could not be read.
+
+- Arm A is the provider the workspace is served by now, and arm B is the challenger.
+  Half of the sessions that are not held out go to each, dealt once per session from
+  its trace id exactly as above, so a session stays on one provider. Starting again
+  deals afresh.
+- Arm B's session is served by the challenger through the same path as any call to a
+  provider Otari does not run, all six tools and automatic recall included. So the
+  organization's guardrails run over its writes, a write the workspace reviews is held
+  in Otari's own review queue where the provider cannot hold it, and what a member
+  forgot stays forgotten by Otari's tombstones. A comparison therefore measures a
+  provider as the workspace would run on it.
+- A provider that cannot answer, or answers too late, costs that call nothing but its
+  answer: the request goes on without memory and the report counts a fallback. A
+  challenger the workspace could no longer choose, such as one switched off after the
+  start, serves nothing and counts the same.
+- The report puts the arms side by side: sessions, tokens and cost per session, the
+  challenger's change against arm A with its 95% interval (shown once each has 20
+  sessions), and what each provider did: recalls that found something, searches,
+  writes accepted, pending (waiting for Otari's consolidator) or held, errors and
+  timeouts, and mean and slowest recall latency. These counts cover only sessions in
+  an arm, from the moment the experiment began.
+- Memory's own model calls are charged to the arms Otari's own memory serves, as a
+  per-session share. A provider Otari does not run bills its own model calls to
+  its own account, which Otari does not meter, so its arm is charged none.
 
 ## The tools
 

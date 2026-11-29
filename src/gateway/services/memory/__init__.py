@@ -1,6 +1,15 @@
 from gateway.services.memory._access import MemoryAccess, MemoryRefusal
 from gateway.services.memory._admission import AdmittedMemory, CallerLookup, MemoryToolAdmission
-from gateway.services.memory._experiment import ArmSummary, Difference, ExperimentArm, SessionUsage
+from gateway.services.memory._experiment import (
+    ActivityEvent,
+    ArmActivity,
+    ArmSummary,
+    Difference,
+    ExperimentArm,
+    ExperimentMode,
+    OperationActivity,
+    SessionUsage,
+)
 from gateway.services.memory._guardrails import (
     GuardrailOutcome,
     GuardrailsUnavailableError,
@@ -30,6 +39,7 @@ from gateway.services.memory._recall_vectors import RecallVectors
 from gateway.services.memory._service import (
     EntryWithHistory,
     ExperimentReport,
+    ExperimentStart,
     FlagReason,
     HeldProposal,
     MemoryCaller,
@@ -66,6 +76,11 @@ __all__ = [
     "StoredProvider",
     "SwitchGate",
     "WorkspaceProviderChoice",
+    "ActivityEvent",
+    "ArmActivity",
+    "ExperimentMode",
+    "ExperimentStart",
+    "OperationActivity",
     "AdmittedMemory",
     "MemoryAccess",
     "MemoryInForce",

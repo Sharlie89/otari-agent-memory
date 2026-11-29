@@ -7,7 +7,7 @@ Every agent-facing call goes through :class:`MemoryAccess`, which hands it to th
 import secrets
 from datetime import timedelta
 from functools import partial
-from typing import Annotated
+from typing import Annotated, cast
 
 from fastapi import Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -24,7 +24,7 @@ from gateway.exceptions.memory_exceptions import NOT_A_MEMBER
 from gateway.models.api_keys import APIKey
 from gateway.models.tenancy import MANAGEMENT_ROLES
 from gateway.ports.content_key_port import ContentKeyPort
-from gateway.ports.memory_backend_resolver_port import MemoryBackendResolver
+from gateway.ports.memory_backend_resolver_port import MemoryBackendChooser, MemoryBackendResolver
 from gateway.ports.memory_ranking_port import MemoryRankingPort
 from gateway.ports.model_provider_port import ModelProviderPort
 from gateway.repositories.memory import MemoryRepositories
@@ -84,6 +84,13 @@ def build_memory_service(
     """
     managers = ManagerChecks(db, OrganizationService(db, membership_listener=None)) if db is not None else None
     repos = MemoryRepositories.on(uow)
+    # Resolved when an experiment asks, never at construction: the resolver builds Otari's own memory from
+    # this very function. Only a request's service, which has managers to ask, serves experiments.
+    chooser = (
+        (lambda: cast(MemoryBackendChooser, container.resolve(MemoryBackendResolver, None, uow=uow)))
+        if db is not None
+        else None
+    )
     return MemoryService(
         uow,
         repos,
@@ -93,6 +100,7 @@ def build_memory_service(
         config,
         managers,
         ledger=MemoryUsageLedger(uow),
+        chooser=chooser,
         recall_vectors=recall_vectors,
         ranking=ranking,
         guardrails=MemoryMandates(config),
