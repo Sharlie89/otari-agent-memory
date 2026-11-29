@@ -93,7 +93,7 @@ def test_a_responses_input_is_searched_and_added_to_the_same_way() -> None:
 
 def _entry(text: str) -> RecalledEntry:
     return RecalledEntry(
-        id=uuid.uuid4(),
+        id=str(uuid.uuid4()),
         text=text,
         kind="fact",
         scope="workspace",

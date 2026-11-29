@@ -230,6 +230,16 @@ class MemoryOffer:
 
 
 @dataclass(frozen=True)
+class MemoryInForce:
+    """A workspace's switches as one call reads them, while memory is on for it and its organization."""
+
+    organization_id: uuid.UUID
+    workspace_scope: bool
+    write_policy: MemoryWritePolicy
+    recall_max_entries: int
+
+
+@dataclass(frozen=True)
 class OrganizationMemory:
     organization_id: uuid.UUID
     enabled: bool
@@ -439,9 +449,18 @@ class MemoryService:
         return EntryWithHistory(entry, versions)
 
     async def propose(
-        self, caller: MemoryCaller, *, text: str, kind: MemoryKind, scope: MemoryScope, external: bool
+        self,
+        caller: MemoryCaller,
+        *,
+        text: str,
+        kind: MemoryKind,
+        scope: MemoryScope,
+        external: bool,
+        observed_at: datetime | None = None,
     ) -> uuid.UUID:
         """Store one proposal for the consolidator; its id. Nothing becomes memory until it is decided.
+
+        ``observed_at`` is when its evidence was observed; None is now.
 
         Raises:
             MemoryReadOnlyError: the caller is a workspace viewer.
@@ -451,13 +470,7 @@ class MemoryService:
             WorkspaceScopeOffError: the proposal is for the shared memory, which the workspace has off.
             MemorySealingUnavailableError: no data key could be had, so nothing was stored.
         """
-        _require_write(caller)
-        text = text.strip()
-        if len(text) > self._config.memory_entry_max_length:
-            raise MemoryTooLongError(self._config.memory_entry_max_length)
-        finding = screen(text)
-        if finding is not None:
-            raise MemoryRefusedError(finding)
+        text = self.admit_write(caller, text)
         async with self._uow:
             switches = await self._switches(caller.workspace_id)
             if scope == "workspace" and not switches.workspace_scope:
@@ -476,9 +489,44 @@ class MemoryService:
                         session_id=caller.session_id,
                         model=caller.model,
                     ),
-                    observed_at=self._now(),
+                    observed_at=observed_at or self._now(),
                 )
             )
+
+    def admit_write(self, caller: MemoryCaller, text: str) -> str:
+        """``text`` stripped, as memory may be offered it by ``caller``, whichever backend keeps it.
+
+        Raises:
+            MemoryReadOnlyError: the caller is a workspace viewer.
+            MemoryWriteScopeMissingError: the caller's key lacks memory:write.
+            MemoryTooLongError: the text is longer than memory keeps.
+            MemoryRefusedError: the text carries a credential or personal data.
+        """
+        require_write(caller)
+        text = text.strip()
+        if len(text) > self._config.memory_entry_max_length:
+            raise MemoryTooLongError(self._config.memory_entry_max_length)
+        finding = screen(text)
+        if finding is not None:
+            raise MemoryRefusedError(finding)
+        return text
+
+    async def in_force(self, workspace_id: uuid.UUID) -> MemoryInForce:
+        """The workspace's switches a call is held to, read before it reaches a backend.
+
+        Raises:
+            MemoryOffError: the workspace, or its organization, has memory off.
+        """
+        async with self._uow:
+            settings = await self._settings_if_on(workspace_id)
+        if settings is None:
+            raise MemoryOffError
+        return MemoryInForce(
+            settings.organization_id,
+            settings.workspace_scope_enabled,
+            settings.write_policy,
+            settings.recall_max_entries,
+        )
 
     async def confirm(self, caller: MemoryCaller, entry_id: uuid.UUID) -> SignalReceipt:
         """Say an entry held up in use. A member counts once per entry, whatever they said before.
@@ -514,7 +562,7 @@ class MemoryService:
             MemorySealingUnavailableError: a version's own data key no longer opens and no current one could be
                 had, so nothing was deleted.
         """
-        _require_write(caller)
+        require_write(caller)
         async with self._uow:
             switches = await self._switches(caller.workspace_id)
             entry = await self._visible_entry(caller, switches, entry_id)
@@ -859,6 +907,12 @@ class MemoryService:
         With the keys gone, no backup taken before opens what was deleted. The switches stay as they were.
         """
         await self._managers_or_fail().require_manager(user, workspace_id)
+        erased = await self.erase_workspace(workspace_id)
+        logger.info("Memory of workspace %s was erased by a manager", workspace_id)
+        return erased
+
+    async def erase_workspace(self, workspace_id: uuid.UUID) -> Swept:
+        """Delete everything the workspace's memory holds, as :meth:`erase`, with no caller to check."""
         async with self._uow:
             entries = await self._repos.entries.delete_all(workspace_id)
             proposals = await self._repos.proposals.delete_all(workspace_id)
@@ -867,7 +921,6 @@ class MemoryService:
             keys = await self._repos.keys.delete_all(workspace_id)
         self._keys.forget(keys)
         await self._ranking.forget(workspace_id)
-        logger.info("Memory of workspace %s was erased by a manager", workspace_id)
         return Swept(entries, proposals, reads, len(keys), tombstones)
 
     # -- The review queue ---------------------------------------------------
@@ -1329,10 +1382,8 @@ class MemoryService:
 
     async def _switches_if_on(self, workspace_id: uuid.UUID) -> _Switches | None:
         """The workspace's switches while it and its organization both have memory on; None otherwise."""
-        settings = await self._repos.settings.of_workspace(workspace_id)
-        if settings is None or not settings.enabled:
-            return None
-        if not await self._repos.organizations.enabled(settings.organization_id):
+        settings = await self._settings_if_on(workspace_id)
+        if settings is None:
             return None
         return _Switches(
             settings.workspace_scope_enabled,
@@ -1341,6 +1392,15 @@ class MemoryService:
             settings.organization_id,
             settings.tombstone_days,
         )
+
+    async def _settings_if_on(self, workspace_id: uuid.UUID) -> MemoryWorkspaceSettings | None:
+        """The workspace's settings while it and its organization both have memory on, in the open block."""
+        settings = await self._repos.settings.of_workspace(workspace_id)
+        if settings is None or not settings.enabled:
+            return None
+        if not await self._repos.organizations.enabled(settings.organization_id):
+            return None
+        return settings
 
     async def _visible_entry(self, caller: MemoryCaller, switches: _Switches, entry_id: uuid.UUID) -> OpenedEntry:
         entry = await self._store.entry(caller.workspace_id, entry_id)
@@ -1351,7 +1411,7 @@ class MemoryService:
     async def _signal(
         self, caller: MemoryCaller, entry_id: uuid.UUID, signal: Literal["confirm", "flag"], reason: str | None
     ) -> SignalReceipt:
-        _require_write(caller)
+        require_write(caller)
         async with self._uow:
             switches = await self._switches(caller.workspace_id)
             entry = await self._visible_entry(caller, switches, entry_id)
@@ -1431,7 +1491,8 @@ def _score(ranked: RankedCandidate) -> float:
     return ranked.score if ranked.score is not None else ranked.similarity
 
 
-def _require_write(caller: MemoryCaller) -> None:
+def require_write(caller: MemoryCaller) -> None:
+    """Refuse a change to memory from a viewer, or through a key without memory:write."""
     if not caller.can_write:
         raise MemoryReadOnlyError
     if not caller.key_may_write:

@@ -1,3 +1,4 @@
+from gateway.services.memory._access import MemoryAccess, MemoryRefusal
 from gateway.services.memory._admission import AdmittedMemory, CallerLookup, MemoryToolAdmission
 from gateway.services.memory._experiment import ArmSummary, Difference, ExperimentArm, SessionUsage
 from gateway.services.memory._guardrails import (
@@ -16,6 +17,7 @@ from gateway.services.memory._service import (
     HeldProposal,
     MemoryCaller,
     MemoryCallUsage,
+    MemoryInForce,
     MemoryMeter,
     MemoryOffer,
     MemoryService,
@@ -35,6 +37,9 @@ from gateway.services.memory._worker import MemoryConsolidator
 
 __all__ = [
     "AdmittedMemory",
+    "MemoryAccess",
+    "MemoryInForce",
+    "MemoryRefusal",
     "CallerLookup",
     "MemoryToolAdmission",
     "MemoryToolBackend",

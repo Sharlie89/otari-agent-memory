@@ -23,6 +23,7 @@ import any_search
 from gateway import features
 from gateway.api.deps import (
     DatabaseSessionOwners,
+    build_app_memory_service,
     build_budget_service,
     build_deployment_pricing_service,
     build_file_service,
@@ -1837,6 +1838,7 @@ def create_app(config: GatewayConfig) -> FastAPI:
         config=config,
         membership_listener=get_membership_listener,
         hosted_provider_service=functools.partial(build_hosted_provider_service, config=config),
+        memory_service=functools.partial(build_app_memory_service, state=app.state),
     )
     install_rate_limits(app, config)
 

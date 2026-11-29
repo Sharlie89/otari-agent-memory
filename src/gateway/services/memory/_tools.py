@@ -8,12 +8,12 @@ reaches memory as an MCP server or as tools Otari runs on its behalf.
 import json
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
-from datetime import UTC
 from typing import Any, ClassVar, Final
 
 from pydantic import BaseModel, ValidationError
 
 from gateway.exceptions import TenancyError
+from gateway.ports.memory_backend_port import FeedbackReceipt, MemoryItem
 from gateway.schemas.memory import (
     EntryArguments,
     EntryWithVersions,
@@ -25,8 +25,8 @@ from gateway.schemas.memory import (
     SearchArguments,
     SignalRecorded,
 )
-from gateway.services.memory._service import MemoryCaller, MemoryService
-from gateway.services.memory._store import OpenedEntry
+from gateway.services.memory._access import MemoryAccess
+from gateway.services.memory._service import MemoryCaller
 
 INSTRUCTIONS: Final = (
     "Shared memory for this workspace's agents, whatever model they run on. Search it before you start work "
@@ -162,62 +162,65 @@ class ToolOutcome:
         return self.error if self.error is not None else json.dumps(self.data)
 
 
-def _recalled(entry: OpenedEntry, relevance: float | None = None) -> RecalledEntry:
+def _recalled(item: MemoryItem) -> RecalledEntry:
     return RecalledEntry(
-        id=entry.id,
-        text=entry.text,
-        kind=entry.kind,
-        scope=entry.scope,
-        trust=entry.trust,
-        confidence=entry.confidence,
-        version=entry.version,
-        created_at=entry.created_at,
-        observed_on=entry.observed_at.astimezone(UTC).date(),
-        relevance=relevance,
+        id=item.id,
+        text=item.text,
+        kind=item.kind,
+        scope=item.scope,
+        trust=item.trust,
+        confidence=item.confidence,
+        version=item.version,
+        created_at=item.recorded_at,
+        observed_on=item.observed_on,
+        relevance=round(item.relevance, 4) if item.relevance is not None else None,
     )
 
 
-async def _search(service: MemoryService, caller: MemoryCaller, raw: dict[str, Any]) -> BaseModel | list[BaseModel]:
+def _signal(item_id: str, receipt: FeedbackReceipt | None) -> SignalRecorded:
+    receipt = receipt or FeedbackReceipt()
+    return SignalRecorded(id=item_id, confidence=receipt.confidence, status=receipt.status)
+
+
+async def _search(access: MemoryAccess, caller: MemoryCaller, raw: dict[str, Any]) -> BaseModel | list[BaseModel]:
     args = SearchArguments.model_validate(raw)
-    found = await service.search(
+    found = await access.search(
         caller, args.query, limit=args.limit, kinds=args.kinds, since=args.since, until=args.until
     )
-    return [_recalled(recalled.entry, round(recalled.relevance, 4)) for recalled in found]
+    return [_recalled(item) for item in found]
 
 
-async def _get(service: MemoryService, caller: MemoryCaller, raw: dict[str, Any]) -> BaseModel | list[BaseModel]:
+async def _get(access: MemoryAccess, caller: MemoryCaller, raw: dict[str, Any]) -> BaseModel | list[BaseModel]:
     args = EntryArguments.model_validate(raw)
-    found = await service.get(caller, args.id)
-    return EntryWithVersions(entry=_recalled(found.entry), versions=[_recalled(version) for version in found.versions])
+    found = await access.get(caller, args.id)
+    return EntryWithVersions(entry=_recalled(found.item), versions=[_recalled(version) for version in found.versions])
 
 
-async def _propose(service: MemoryService, caller: MemoryCaller, raw: dict[str, Any]) -> BaseModel | list[BaseModel]:
+async def _propose(access: MemoryAccess, caller: MemoryCaller, raw: dict[str, Any]) -> BaseModel | list[BaseModel]:
     args = ProposeArguments.model_validate(raw)
-    proposal_id = await service.propose(
+    receipt = await access.add(
         caller, text=args.text, kind=args.kind, scope=args.scope, external=args.from_external_source
     )
-    return ProposalAccepted(proposal_id=proposal_id)
+    return ProposalAccepted.of(receipt.state, receipt.id)
 
 
-async def _confirm(service: MemoryService, caller: MemoryCaller, raw: dict[str, Any]) -> BaseModel | list[BaseModel]:
+async def _confirm(access: MemoryAccess, caller: MemoryCaller, raw: dict[str, Any]) -> BaseModel | list[BaseModel]:
     args = EntryArguments.model_validate(raw)
-    receipt = await service.confirm(caller, args.id)
-    return SignalRecorded(id=receipt.entry_id, confidence=receipt.confidence, status=receipt.status)
+    return _signal(str(args.id), await access.confirm(caller, args.id))
 
 
-async def _flag(service: MemoryService, caller: MemoryCaller, raw: dict[str, Any]) -> BaseModel | list[BaseModel]:
+async def _flag(access: MemoryAccess, caller: MemoryCaller, raw: dict[str, Any]) -> BaseModel | list[BaseModel]:
     args = FlagArguments.model_validate(raw)
-    receipt = await service.flag(caller, args.id, args.reason)
-    return SignalRecorded(id=receipt.entry_id, confidence=receipt.confidence, status=receipt.status)
+    return _signal(str(args.id), await access.flag(caller, args.id, args.reason))
 
 
-async def _forget(service: MemoryService, caller: MemoryCaller, raw: dict[str, Any]) -> BaseModel | list[BaseModel]:
+async def _forget(access: MemoryAccess, caller: MemoryCaller, raw: dict[str, Any]) -> BaseModel | list[BaseModel]:
     args = EntryArguments.model_validate(raw)
-    deleted = await service.forget(caller, args.id)
+    deleted = await access.forget(caller, args.id)
     return Forgotten(id=args.id, versions_deleted=deleted)
 
 
-_Handler = Callable[[MemoryService, MemoryCaller, dict[str, Any]], Awaitable[BaseModel | list[BaseModel]]]
+_Handler = Callable[[MemoryAccess, MemoryCaller, dict[str, Any]], Awaitable[BaseModel | list[BaseModel]]]
 
 _HANDLERS: Final[dict[str, _Handler]] = {
     "memory_search": _search,
@@ -230,12 +233,12 @@ _HANDLERS: Final[dict[str, _Handler]] = {
 
 
 class MemoryTools:
-    """Memory's tools over one service, as the MCP endpoint and the gateway's tool loop both run them."""
+    """Memory's tools over the workspace's backend, as the MCP endpoint and the gateway's tool loop both run them."""
 
     instructions: ClassVar[str] = INSTRUCTIONS
 
-    def __init__(self, service: MemoryService) -> None:
-        self._service = service
+    def __init__(self, access: MemoryAccess) -> None:
+        self._access = access
 
     @staticmethod
     def mcp_definitions() -> list[dict[str, Any]]:
@@ -257,7 +260,7 @@ class MemoryTools:
         if not isinstance(arguments, dict):
             return ToolOutcome(error="Arguments must be an object.")
         try:
-            result = await handler(self._service, caller, arguments)
+            result = await handler(self._access, caller, arguments)
         except ValidationError as exc:
             problems = "; ".join(
                 f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}" for error in exc.errors()
@@ -279,6 +282,6 @@ class MemoryTools:
         Raises:
             TenancyError: memory is off for the caller, or the query could not be embedded.
         """
-        found = await self._service.recall(caller, query, context=context)
-        rendered = render_recall([_recalled(recalled.entry, round(recalled.relevance, 4)) for recalled in found])
+        found = await self._access.recall(caller, query, context)
+        rendered = render_recall([_recalled(item) for item in found])
         return rendered, len(found)
