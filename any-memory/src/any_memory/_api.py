@@ -13,6 +13,7 @@ from any_memory._http import ProviderHttp
 from any_memory._types import (
     Capability,
     Context,
+    FeedbackReceipt,
     FlagReason,
     Item,
     ItemWithHistory,
@@ -63,7 +64,7 @@ class AnyMemory(ABC):
         self._api_key = api_key or None
         self._api_base = api_base.rstrip("/")
         self._settings = settings
-        self._declared = None if capabilities is None else frozenset(capabilities)
+        self._declared = None if capabilities is None else frozenset(Capability(name) for name in capabilities)
         self._http = ProviderHttp(name, client, timeout)
 
     @classmethod
@@ -112,6 +113,14 @@ class AnyMemory(ABC):
             self._declared = await self._discover_capabilities()
         return self._declared
 
+    async def probe(self) -> frozenset[Capability]:
+        """Ask the provider what it declares now, whatever was cached or given, and keep the answer.
+
+        It is the connection test: it raises ``ProviderError`` when the provider does not answer.
+        """
+        self._declared = await self._discover_capabilities()
+        return self._declared
+
     @abstractmethod
     async def _discover_capabilities(self) -> frozenset[Capability]:
         """What the provider declares; one that asks the service does so here, once."""
@@ -144,15 +153,15 @@ class AnyMemory(ABC):
         """Delete an item and every version it replaced; how many versions went."""
         return await self._forget(ctx, item_id)
 
-    async def confirm(self, ctx: Context, item_id: str) -> None:
-        """Say an item held up in use."""
+    async def confirm(self, ctx: Context, item_id: str) -> FeedbackReceipt | None:
+        """Say an item held up in use; what it left the item at, or None where the provider does not say."""
         await self._require(Capability.FEEDBACK)
-        await self._confirm(ctx, item_id)
+        return await self._confirm(ctx, item_id)
 
-    async def flag(self, ctx: Context, item_id: str, reason: FlagReason) -> None:
-        """Say an item is wrong, stale, a duplicate or unsafe."""
+    async def flag(self, ctx: Context, item_id: str, reason: FlagReason) -> FeedbackReceipt | None:
+        """Say an item is wrong, stale, a duplicate or unsafe; what it left the item at, or None."""
         await self._require(Capability.FEEDBACK)
-        await self._flag(ctx, item_id, reason)
+        return await self._flag(ctx, item_id, reason)
 
     async def erase(self, workspace_id: str) -> None:
         """Delete everything the provider keeps for the workspace."""
@@ -174,10 +183,10 @@ class AnyMemory(ABC):
     async def _forget(self, ctx: Context, item_id: str) -> int: ...
 
     @abstractmethod
-    async def _confirm(self, ctx: Context, item_id: str) -> None: ...
+    async def _confirm(self, ctx: Context, item_id: str) -> FeedbackReceipt | None: ...
 
     @abstractmethod
-    async def _flag(self, ctx: Context, item_id: str, reason: FlagReason) -> None: ...
+    async def _flag(self, ctx: Context, item_id: str, reason: FlagReason) -> FeedbackReceipt | None: ...
 
     @abstractmethod
     async def _erase(self, workspace_id: str) -> None: ...

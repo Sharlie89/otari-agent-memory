@@ -256,8 +256,14 @@ paths:
             schema:
               $ref: "#/components/schemas/ItemRequest"
       responses:
+        "200":
+          description: Recorded, with what the item now stands at.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FeedbackReceipt"
         "204":
-          description: Recorded.
+          description: Recorded; the provider does not say where the item stands.
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -287,8 +293,14 @@ paths:
             schema:
               $ref: "#/components/schemas/FlagRequest"
       responses:
+        "200":
+          description: Recorded, with what the item now stands at.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FeedbackReceipt"
         "204":
-          description: Recorded.
+          description: Recorded; the provider does not say where the item stands.
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -443,6 +455,13 @@ components:
         member_id:
           type: [string, "null"]
           description: The member the call runs as. Null for a call about the whole workspace.
+        manages_workspace:
+          type: boolean
+          default: false
+          description: |
+            Whether the member manages the workspace. A provider that records who
+            wrote a workspace item SHOULD let only the writer and a member with
+            this flag forget it, and answer anyone else as if there were no such item.
         session_id:
           type: [string, "null"]
           description: The trace id of the request's session, where it names one.
@@ -497,12 +516,17 @@ components:
           type: [string, "null"]
         version:
           type: [integer, "null"]
+        recorded_at:
+          type: [string, "null"]
+          format: date-time
+          description: When this version was recorded, which the `since` and `until` filters of `Search` read.
       examples:
         - id: mem_8c2f
           text: Deploys to production go through the staging smoke test first.
           kind: procedure
           scope: workspace
           observed_on: "2026-11-02"
+          recorded_at: "2026-11-02T14:05:00Z"
           relevance: 0.82
 
     RecallRequest:
@@ -693,6 +717,19 @@ components:
           description: How many versions went, the item's own included.
       examples:
         - deleted: 1
+
+    FeedbackReceipt:
+      type: object
+      additionalProperties: true
+      properties:
+        confidence:
+          type: [number, "null"]
+        status:
+          type: [string, "null"]
+          description: "`active` while the item is recalled, `quarantined` once feedback took it out of recall."
+      examples:
+        - confidence: 0.9
+          status: active
 
     FlagRequest:
       type: object

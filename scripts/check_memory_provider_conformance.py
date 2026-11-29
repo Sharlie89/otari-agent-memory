@@ -129,6 +129,12 @@ class _Run:
             raise _Failure(f"the body violates {schema}: {'; '.join(errors[:3])}")
         return payload
 
+    def expect_feedback(self, response: httpx.Response) -> None:
+        """A confirm or flag answers 204, or 200 with where the item now stands."""
+        if response.status_code == httpx.codes.NO_CONTENT:
+            return
+        self.expect(response, 200, "FeedbackReceipt")
+
     def expect_error(self, response: httpx.Response, status: int) -> None:
         self.expect(response, status, "ErrorResponse")
 
@@ -329,9 +335,10 @@ class _Run:
         def action() -> None:
             assert self.item_id is not None
             body = {"context": self.context(), "item_id": self.item_id}
-            self.expect(self.send("POST", "/v1/items/confirm", body, request_schema="ItemRequest"), 204, None)
+            confirm = self.send("POST", "/v1/items/confirm", body, request_schema="ItemRequest")
+            self.expect_feedback(confirm)
             flag = {**body, "reason": "stale"}
-            self.expect(self.send("POST", "/v1/items/flag", flag, request_schema="FlagRequest"), 204, None)
+            self.expect_feedback(self.send("POST", "/v1/items/flag", flag, request_schema="FlagRequest"))
             unknown = {"context": self.context(), "item_id": f"missing-{self.marker}"}
             self.expect_error(self.send("POST", "/v1/items/confirm", unknown, request_schema="ItemRequest"), 404)
 

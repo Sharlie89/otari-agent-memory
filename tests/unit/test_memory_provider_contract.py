@@ -207,6 +207,7 @@ def test_documented_example_is_the_spec_example(doc: str, spec: dict[str, Any]) 
         "ItemRequest",
         "GetItemResponse",
         "ForgetResponse",
+        "FeedbackReceipt",
         "EraseRequest",
         "ErrorResponse",
     ],

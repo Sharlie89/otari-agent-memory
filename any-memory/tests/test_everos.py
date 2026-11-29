@@ -21,7 +21,7 @@ from any_memory import (
 from any_memory.providers import everos
 from conftest import Recorder
 
-CTX = Context(workspace_id="ws-1", organization_id="org-1", member_id="mem-1", session_id="s1")
+CTX = Context(manages_workspace=False, workspace_id="ws-1", organization_id="org-1", member_id="mem-1", session_id="s1")
 Make = Callable[..., tuple[AnyMemory, Recorder]]
 
 
@@ -76,6 +76,7 @@ async def test_search_asks_each_owner_the_member_may_see_and_merges_by_score(mak
     ]
     assert items[0].text == "summary workspace 2" and items[0].kind == "fact"
     assert items[0].observed_on is not None and items[0].observed_on.isoformat() == "2026-11-28"
+    assert items[0].recorded_at is not None and items[0].recorded_at.isoformat() == "2026-11-28T04:30:00+00:00"
     assert sent.requests[0].headers["Authorization"] == "Bearer gw"
     bodies = [json.loads(request.content) for request in sent.requests]
     assert [(body["user_id"], body["app_id"], body["project_id"]) for body in bodies] == [
@@ -292,3 +293,37 @@ async def test_a_wrong_shape_is_an_unexpected_response(make_provider: Make) -> N
     with pytest.raises(ProviderError) as raised:
         await memory.search(CTX, "q", limit=1)
     assert raised.value.tag == "unexpected_response"
+
+
+@pytest.mark.asyncio
+async def test_only_a_manager_forgets_a_workspace_item(make_provider: Make) -> None:
+    memory, sent = make_provider("everos", _router(delete_by_ids=lambda r: _envelope({"deleted": 1})))
+    with pytest.raises(ItemNotFoundError):
+        await memory.forget(CTX, "workspace_ep_20261127_1")
+    assert not sent.requests
+    manager = CTX.model_copy(update={"manages_workspace": True})
+    assert await memory.forget(manager, "workspace_ep_20261127_1") == 1
+    assert json.loads(sent.requests[0].content)["user_id"] == "workspace"
+
+
+@pytest.mark.asyncio
+async def test_probe_checks_the_servers_health_and_never_needs_it_for_capabilities(make_provider: Make) -> None:
+    def health(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/health"
+        return httpx.Response(200, json={"status": "ok", "version": "1"})
+
+    memory, sent = make_provider("everos", health)
+    assert await memory.capabilities() == frozenset({Capability.MEMBER_SCOPE}) and not sent.requests
+    assert await memory.probe() == frozenset({Capability.MEMBER_SCOPE})
+    assert sent.paths() == ["/health"]
+
+
+@pytest.mark.asyncio
+async def test_probe_fails_when_the_server_does_not_answer_properly(make_provider: Make) -> None:
+    memory, _ = make_provider("everos", lambda r: httpx.Response(502, text="bad gateway"))
+    with pytest.raises(ProviderError) as down:
+        await memory.probe()
+    assert down.value.tag == "http_502"
+    memory, _ = make_provider("everos", lambda r: httpx.Response(200, json={"status": "starting"}))
+    with pytest.raises(ProviderError):
+        await memory.probe()

@@ -41,6 +41,8 @@ class Context(_Frozen):
     member_id: str | None = None
     session_id: str | None = None
     model: str | None = None
+    manages_workspace: bool = False
+    """Whether the member manages the workspace, which lets them forget a workspace item someone else wrote."""
     shares: bool = True
     """Whether the workspace scope is on: off, a provider serves the member's own items only."""
     settings: Mapping[str, Any] = Field(default_factory=dict)
@@ -58,6 +60,8 @@ class Item(_Frozen):
     relevance: float | None = None
     trust: str | None = None
     version: int | None = None
+    recorded_at: datetime | None = None
+    """When this version was recorded, which ``SearchFilters.since`` and ``until`` read."""
 
 
 class ItemWithHistory(_Frozen):
@@ -82,6 +86,14 @@ class Receipt(_Frozen):
 
     state: WriteState
     id: str | None = None
+
+
+class FeedbackReceipt(_Frozen):
+    """What a confirm or flag left the item at, where the provider says."""
+
+    confidence: float | None = None
+    status: str | None = None
+    """``active`` while the item is recalled, ``quarantined`` once it was taken out of recall."""
 
 
 class SearchFilters(_Frozen):

@@ -74,7 +74,7 @@ class ReferenceProvider:
             ("POST", "/v1/items/get"): self._get,
             ("POST", "/v1/items/forget"): self._forget,
             ("POST", "/v1/items/confirm"): self._confirm,
-            ("POST", "/v1/items/flag"): self._confirm,
+            ("POST", "/v1/items/flag"): self._flag,
             ("POST", "/v1/erase"): self._erase,
         }.get(route)
         if handler is None:
@@ -140,10 +140,16 @@ class ReferenceProvider:
             del self.items[stored["id"]]
         return httpx.Response(200, json={"deleted": 1})
 
-    def _confirm(self, body: dict[str, Any]) -> httpx.Response:
+    def _feedback(self, body: dict[str, Any], ok: httpx.Response) -> httpx.Response:
         if "feedback" not in self.capabilities:
             return _error(501, "capability_not_supported")
-        return httpx.Response(204) if self._find(body) is not None else _error(404, "not_found")
+        return ok if self._find(body) is not None else _error(404, "not_found")
+
+    def _confirm(self, body: dict[str, Any]) -> httpx.Response:
+        return self._feedback(body, httpx.Response(200, json={"confidence": 0.9, "status": "active"}))
+
+    def _flag(self, body: dict[str, Any]) -> httpx.Response:
+        return self._feedback(body, httpx.Response(204))
 
     def _erase(self, body: dict[str, Any]) -> httpx.Response:
         if not self.erase_leaves_items:

@@ -19,6 +19,7 @@ from gateway.adapters.external_memory_adapter import (
     build_external_memory_backend,
 )
 from gateway.ports.memory_backend_port import (
+    FeedbackReceipt,
     MemoryBackend,
     MemoryBackendError,
     MemoryCapability,
@@ -212,3 +213,66 @@ async def test_the_credential_is_sent_as_a_bearer() -> None:
     )
     await backend.recall(CTX, "turn", [], limit=1)
     assert seen == ["Bearer tok"]
+
+
+@pytest.mark.asyncio
+async def test_feedback_receipts_and_the_new_context_and_item_fields_cross_the_port() -> None:
+    server = ReferenceProvider()
+    backend = _backend(server)
+    manager = MemoryContext(organization_id=None, workspace_id=WORKSPACE, member_id=MEMBER, manages_workspace=True)
+    receipt = await backend.add(manager, _write())
+    assert receipt.id is not None
+    assert await backend.confirm(manager, receipt.id) == FeedbackReceipt(confidence=0.9, status="active")
+    assert await backend.flag(manager, receipt.id, "stale") is None
+    [item] = await backend.search(manager, "thursdays", limit=1)
+    assert item.recorded_at is None
+
+
+@pytest.mark.asyncio
+async def test_probe_is_the_connection_test_and_raises_a_backend_error_when_nothing_answers() -> None:
+    def down(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused")
+
+    with pytest.raises(MemoryBackendError):
+        await _backend(down).probe()
+
+    server = ReferenceProvider()
+    backend = _backend(server, declared=frozenset({MemoryCapability.HISTORY}))
+    assert backend.capabilities == {MemoryCapability.HISTORY}
+    assert await backend.probe() == {
+        MemoryCapability.MEMBER_SCOPE,
+        MemoryCapability.FEEDBACK,
+        MemoryCapability.SEARCH_FILTERS,
+    }
+    assert backend.capabilities == await backend.ensure_capabilities()
+
+
+@pytest.mark.asyncio
+async def test_everos_probe_reads_its_health() -> None:
+    seen: list[str] = []
+
+    def health(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.path)
+        return httpx.Response(200, json={"status": "ok"})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(health))
+    provider = AnyMemory.create("everos", api_base="http://e.example", client=client)
+    backend = ExternalMemoryBackend(provider)
+    assert await backend.probe() == {MemoryCapability.MEMBER_SCOPE}
+    assert seen == ["/health"]
+
+
+@pytest.mark.asyncio
+async def test_item_ids_need_not_be_uuids() -> None:
+    server = ReferenceProvider()
+    backend = _backend(server)
+    server.items["7"] = {
+        "id": "7",
+        "workspace_id": str(WORKSPACE),
+        "member_id": str(MEMBER),
+        "text": "numeric id",
+        "kind": "fact",
+        "scope": "workspace",
+    }
+    assert (await backend.get(CTX, "7")).item.id == "7"
+    assert await backend.forget(CTX, "7") == 1

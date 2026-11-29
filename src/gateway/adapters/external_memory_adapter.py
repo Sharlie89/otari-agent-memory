@@ -23,6 +23,7 @@ import any_memory
 from any_memory import AnyMemory, AnyMemoryError
 from gateway.log_config import logger
 from gateway.ports.memory_backend_port import (
+    FeedbackReceipt,
     MemoryBackend,
     MemoryBackendError,
     MemoryCapability,
@@ -61,7 +62,12 @@ def _item(item: any_memory.Item) -> MemoryItem:
         relevance=item.relevance,
         trust=item.trust,
         version=item.version,
+        recorded_at=item.recorded_at,
     )
+
+
+def _feedback(receipt: any_memory.FeedbackReceipt | None) -> FeedbackReceipt | None:
+    return None if receipt is None else FeedbackReceipt(confidence=receipt.confidence, status=receipt.status)
 
 
 def _context(ctx: MemoryContext) -> any_memory.Context:
@@ -71,6 +77,7 @@ def _context(ctx: MemoryContext) -> any_memory.Context:
         member_id=None if ctx.member_id is None else str(ctx.member_id),
         session_id=ctx.session_id,
         model=ctx.model,
+        manages_workspace=ctx.manages_workspace,
         shares=ctx.shares,
         settings=dict(ctx.settings),
     )
@@ -107,6 +114,19 @@ class ExternalMemoryBackend(MemoryBackend):
         if self._declared is None:
             discovered = await self._call(self._provider.capabilities())
             self._declared = _capabilities_of(list(discovered))
+        return self._declared
+
+    async def probe(self) -> frozenset[MemoryCapability]:
+        """Test the connection: ask the provider now what it declares, and keep the answer.
+
+        This is what a registry calls when a connection is saved or tested. It always makes the
+        request, whatever was declared or cached before.
+
+        Raises:
+            MemoryBackendError: the provider did not answer, answered an error, or answered nonsense.
+        """
+        discovered = await self._call(self._provider.probe())
+        self._declared = _capabilities_of(list(discovered))
         return self._declared
 
     async def aclose(self) -> None:
@@ -174,13 +194,13 @@ class ExternalMemoryBackend(MemoryBackend):
     async def forget(self, ctx: MemoryContext, item_id: str) -> int:
         return await self._call(self._provider.forget(_context(ctx), item_id))
 
-    async def confirm(self, ctx: MemoryContext, item_id: str) -> None:
+    async def confirm(self, ctx: MemoryContext, item_id: str) -> FeedbackReceipt | None:
         await self._require(MemoryCapability.FEEDBACK)
-        await self._call(self._provider.confirm(_context(ctx), item_id))
+        return _feedback(await self._call(self._provider.confirm(_context(ctx), item_id)))
 
-    async def flag(self, ctx: MemoryContext, item_id: str, reason: MemoryFlagReason) -> None:
+    async def flag(self, ctx: MemoryContext, item_id: str, reason: MemoryFlagReason) -> FeedbackReceipt | None:
         await self._require(MemoryCapability.FEEDBACK)
-        await self._call(self._provider.flag(_context(ctx), item_id, reason))
+        return _feedback(await self._call(self._provider.flag(_context(ctx), item_id, reason)))
 
     async def erase(self, workspace_id: uuid.UUID) -> None:
         await self._call(self._provider.erase(str(workspace_id)))

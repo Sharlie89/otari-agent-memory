@@ -21,6 +21,7 @@ from any_memory._errors import CapabilityNotSupportedError, ItemNotFoundError, P
 from any_memory._types import (
     Capability,
     Context,
+    FeedbackReceipt,
     FlagReason,
     Item,
     ItemWithHistory,
@@ -64,6 +65,7 @@ def _context(ctx: Context) -> dict[str, Any]:
         "member_id": ctx.member_id,
         "session_id": ctx.session_id,
         "model": ctx.model,
+        "manages_workspace": ctx.manages_workspace,
         "shares": ctx.shares,
         "settings": dict(ctx.settings),
     }
@@ -175,12 +177,17 @@ class OtariProtocolProvider(AnyMemory):
         reply = await self._call("POST", "/v1/items/forget", body, idempotent=True, item=True)
         return self._parse(_Forgotten, reply).deleted
 
-    async def _confirm(self, ctx: Context, item_id: str) -> None:
-        await self._call("POST", "/v1/items/confirm", {"context": _context(ctx), "item_id": item_id}, item=True)
+    async def _confirm(self, ctx: Context, item_id: str) -> FeedbackReceipt | None:
+        body = {"context": _context(ctx), "item_id": item_id}
+        return self._feedback(await self._call("POST", "/v1/items/confirm", body, item=True))
 
-    async def _flag(self, ctx: Context, item_id: str, reason: FlagReason) -> None:
+    async def _flag(self, ctx: Context, item_id: str, reason: FlagReason) -> FeedbackReceipt | None:
         body = {"context": _context(ctx), "item_id": item_id, "reason": reason}
-        await self._call("POST", "/v1/items/flag", body, item=True)
+        return self._feedback(await self._call("POST", "/v1/items/flag", body, item=True))
+
+    def _feedback(self, payload: Any) -> FeedbackReceipt | None:
+        """A 204 says nothing about the item; a 200 says where it now stands."""
+        return None if payload is None else self._parse(FeedbackReceipt, payload)
 
     async def _erase(self, workspace_id: str) -> None:
         await self._call("POST", "/v1/erase", {"workspace_id": workspace_id}, idempotent=True)

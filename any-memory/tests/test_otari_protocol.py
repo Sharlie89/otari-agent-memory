@@ -19,7 +19,15 @@ from any_memory import (
 )
 from conftest import Recorder
 
-CTX = Context(workspace_id="w1", organization_id="o1", member_id="m1", session_id="s1", model="gpt", shares=False)
+CTX = Context(
+    workspace_id="w1",
+    organization_id="o1",
+    member_id="m1",
+    session_id="s1",
+    model="gpt",
+    shares=False,
+    manages_workspace=True,
+)
 WRITE = Write(
     text="Thursdays", kind="fact", scope="workspace", external=True, observed_at=datetime(2026, 11, 27, tzinfo=UTC)
 )
@@ -54,6 +62,7 @@ async def test_the_context_is_the_only_tenancy_a_call_carries(make_provider: Mak
             "member_id": "m1",
             "session_id": "s1",
             "model": "gpt",
+            "manages_workspace": True,
             "shares": False,
             "settings": {},
         },
@@ -243,3 +252,41 @@ def test_the_service_url_is_required_and_a_trailing_slash_stripped() -> None:
         AnyMemory.create("otari-protocol")
     provider = AnyMemory.create("otari-protocol", api_base="https://m.example/")
     assert provider._api_base == "https://m.example"
+
+
+@pytest.mark.asyncio
+async def test_feedback_reads_where_the_item_now_stands_or_nothing(make_provider: Make) -> None:
+    memory, _ = make_provider(
+        "otari-protocol",
+        _router(
+            capabilities=lambda r: _caps("feedback"),
+            items_confirm=lambda r: _json({"confidence": 0.9, "status": "active", "extra": 1}),
+            items_flag=lambda r: httpx.Response(204),
+        ),
+    )
+    receipt = await memory.confirm(CTX, "not-a-uuid/1")
+    assert receipt is not None and (receipt.confidence, receipt.status) == (0.9, "active")
+    assert await memory.flag(CTX, "not-a-uuid/1", "unsafe") is None
+
+
+@pytest.mark.asyncio
+async def test_item_ids_are_opaque_strings_and_recorded_at_is_read(make_provider: Make) -> None:
+    item = {"id": "weird id/42?x=1", "text": "t", "recorded_at": "2026-11-02T14:05:00Z"}
+    memory, sent = make_provider(
+        "otari-protocol",
+        _router(items_get=lambda r: _json({"item": item}), items_forget=lambda r: _json({"deleted": 1})),
+    )
+    got = await memory.get(CTX, "weird id/42?x=1")
+    assert got.item.id == "weird id/42?x=1" and got.item.recorded_at is not None
+    assert sent.body()["item_id"] == "weird id/42?x=1"
+
+
+@pytest.mark.asyncio
+async def test_probe_always_asks_and_replaces_what_was_given(make_provider: Make) -> None:
+    memory, sent = make_provider(
+        "otari-protocol", _router(capabilities=lambda r: _caps("history")), capabilities=["feedback"]
+    )
+    assert [c.value for c in await memory.capabilities()] == ["feedback"] and not sent.requests
+    assert [c.value for c in await memory.probe()] == ["history"]
+    assert [c.value for c in await memory.capabilities()] == ["history"]
+    assert sent.paths() == ["/v1/capabilities"]

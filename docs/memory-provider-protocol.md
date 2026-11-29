@@ -49,8 +49,8 @@ capability, and Otari calls them on no other.
 | `AddItem` | Offer memory one item | A context and the item | A state and an id where known |
 | `GetItem` | One item, with the versions it replaced | A context, an item id | The item and its versions |
 | `ForgetItem` | Delete an item and every version it replaced | A context, an item id | How many versions went |
-| `ConfirmItem` | Say an item held up in use | A context, an item id | Empty |
-| `FlagItem` | Say an item is wrong, stale, a duplicate or unsafe | A context, an item id, a reason | Empty |
+| `ConfirmItem` | Say an item held up in use | A context, an item id | Empty, or where the item now stands |
+| `FlagItem` | Say an item is wrong, stale, a duplicate or unsafe | A context, an item id, a reason | Empty, or where the item now stands |
 | `EraseWorkspace` | Delete everything kept for a workspace | A workspace id | Empty |
 
 ## HTTP/JSON binding
@@ -91,6 +91,8 @@ Every call except `GetCapabilities` and `EraseWorkspace` carries a `context`:
 | `workspace_id` | The tenant boundary. Required. |
 | `organization_id` | The organization that owns the workspace, where there is one. |
 | `member_id` | The member the call runs as. Null for a call about the whole workspace. |
+| `manages_workspace` | Whether the member manages the workspace, which lets them forget a workspace item someone else wrote. |
+| `manages_workspace` | Whether the member manages the workspace, which lets them forget a workspace item someone else wrote. |
 | `session_id` | The trace id of the request's session, where it names one. |
 | `model` | The model the request runs on, kept as provenance of a write. |
 | `shares` | Whether the workspace scope is on. |
@@ -106,8 +108,11 @@ Items have a scope. A `workspace` item is shared by the workspace's members. A
 `member_scope`, and Otari then never writes to the member scope. With `shares`
 false, a provider serves and keeps the member's own items only.
 
-An item id is opaque. Otari passes it back as it got it and never builds or
-parses one. A provider MUST answer `GetItem` and `ForgetItem` with `404` for an
+A provider that records who wrote a workspace item SHOULD let only the writer and
+a member with `manages_workspace` forget it, and answer anyone else `404`.
+
+An item id is opaque, any string the provider chose: Otari assumes no shape such as
+a UUID, passes it back as it got it, and never builds or parses one. A provider MUST answer `GetItem` and `ForgetItem` with `404` for an
 id that does not exist or that the context's member may not see, so an id from
 another member or workspace reveals nothing.
 
@@ -121,9 +126,9 @@ up or tested; a provider's answer may change only with a deployment.
 | Capability | Meaning |
 |---|---|
 | `member_scope` | Keeps a member's own memory apart from the workspace's, recalled by that member alone. |
-| `feedback` | Takes `ConfirmItem` and `FlagItem`, and weighs what it returns by them. |
+| `feedback` | Takes `ConfirmItem` and `FlagItem`, and weighs what it returns by them. It MAY answer `200` with the item's `confidence` and `status` (`active`, or `quarantined` once it was taken out of recall), or `204`. |
 | `history` | `GetItem` returns the versions an item replaced. |
-| `search_filters` | `Search` narrows by `kinds` and by `since` and `until`. |
+| `search_filters` | `Search` narrows by `kinds` and by `since` and `until`, which read an item's `recorded_at`. |
 | `review` | Holds a write for an admin itself. Without it, Otari holds the writes a workspace's policy reviews. |
 | `tombstones` | Keeps a forgotten fact from coming back when an agent writes it again. |
 | `consolidation` | Decides whether a write adds, updates or changes nothing, rather than appending every write. |

@@ -17,6 +17,9 @@ How Otari's model maps onto EverOS's, read from its source (``src/everos/entrypo
 * ``recall`` and ``search`` ask ``/memory/search`` once per owner the member
   may see (EverOS takes exactly one) and merge by score. ``recall`` ignores the
   earlier turns.
+* ``forget`` of a workspace item needs ``manages_workspace``: EverOS keeps no
+  author, so a member who wrote one cannot retract it themselves, and anyone
+  else is refused as not found.
 * ``get`` and ``forget`` take an episode id, which names its owner
   (``<owner>_ep_<YYYYMMDD>_<n>``). An owner the member may not see is not
   found. EverOS has no read by id, so ``get`` pages the owner's episodes.
@@ -43,6 +46,7 @@ from any_memory._errors import ItemNotFoundError, ProviderError, safe_tag
 from any_memory._types import (
     Capability,
     Context,
+    FeedbackReceipt,
     FlagReason,
     Item,
     ItemScope,
@@ -75,6 +79,8 @@ class EverOSProvider(AnyMemory):
 
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
+        if self._declared is None:
+            self._declared = self.METADATA.capabilities
         self._app_id = str(self._settings.get("app_id", "otari"))
         self._workspace_owner = str(self._settings.get("workspace_owner", "workspace"))
         self._method = str(self._settings.get("search_method", "hybrid"))
@@ -82,7 +88,18 @@ class EverOSProvider(AnyMemory):
             raise ProviderError(self.METADATA.name, None, "invalid_search_method")
 
     async def _discover_capabilities(self) -> frozenset[Capability]:
-        """Member scope only; see the module docstring for what EverOS does not keep."""
+        """Member scope only, once ``GET /health`` shows the server is up; see the module docstring for the rest."""
+        name = self.METADATA.name
+        headers = {"Authorization": f"Bearer {self._api_key}"} if self._api_key else None
+        response = await self._http.request("GET", f"{self._api_base}/health", headers=headers)
+        try:
+            payload = response.json()
+        except ValueError:
+            payload = None
+        if response.status_code != httpx.codes.OK:
+            raise ProviderError(name, response.status_code, f"http_{response.status_code}")
+        if not isinstance(payload, dict) or payload.get("status") != "ok":
+            raise ProviderError(name, response.status_code, "unexpected_response")
         return self.METADATA.capabilities or frozenset()
 
     async def _post(self, path: str, body: dict[str, Any], *, ok: tuple[int, ...] = (200,)) -> Any:
@@ -141,6 +158,7 @@ class EverOSProvider(AnyMemory):
                 kind="fact",
                 scope=scope,
                 observed_on=_date(episode.get("timestamp")),
+                recorded_at=_timestamp(episode.get("timestamp")),
                 relevance=None if score is None else min(max(float(score), 0.0), 1.0),
             )
         except (KeyError, TypeError, ValueError):
@@ -209,7 +227,9 @@ class EverOSProvider(AnyMemory):
         return Receipt(state="pending" if data.get("status") == "queued" else "accepted")
 
     async def _forget(self, ctx: Context, item_id: str) -> int:
-        owner, _ = self._owner_of(ctx, item_id)
+        owner, scope = self._owner_of(ctx, item_id)
+        if scope == "workspace" and not ctx.manages_workspace:
+            raise ItemNotFoundError(self.METADATA.name, 404, "not_found")
         body = {
             "app_id": self._app_id,
             "project_id": ctx.workspace_id,
@@ -224,10 +244,10 @@ class EverOSProvider(AnyMemory):
             raise ItemNotFoundError(self.METADATA.name, 404, "not_found")
         return deleted
 
-    async def _confirm(self, ctx: Context, item_id: str) -> None:
+    async def _confirm(self, ctx: Context, item_id: str) -> FeedbackReceipt | None:
         raise NotImplementedError  # pragma: no cover - refused earlier as a missing capability
 
-    async def _flag(self, ctx: Context, item_id: str, reason: FlagReason) -> None:
+    async def _flag(self, ctx: Context, item_id: str, reason: FlagReason) -> FeedbackReceipt | None:
         raise NotImplementedError  # pragma: no cover - refused earlier as a missing capability
 
     async def _erase(self, workspace_id: str) -> None:
@@ -255,9 +275,15 @@ class EverOSProvider(AnyMemory):
         raise ProviderError(self.METADATA.name, None, "purge_pending")
 
 
-def _date(value: Any) -> date | None:
-    """The UTC date of an ISO timestamp, or None when EverOS sent none."""
+def _timestamp(value: Any) -> datetime | None:
+    """An ISO timestamp as a UTC datetime, or None when EverOS sent none."""
     if not isinstance(value, str):
         return None
     parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    return (parsed.astimezone(UTC) if parsed.tzinfo else parsed).date()
+    return parsed.astimezone(UTC) if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+def _date(value: Any) -> date | None:
+    """The UTC date of an ISO timestamp, or None when EverOS sent none."""
+    parsed = _timestamp(value)
+    return None if parsed is None else parsed.date()
