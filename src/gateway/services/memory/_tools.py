@@ -206,12 +206,12 @@ async def _propose(access: MemoryAccess, caller: MemoryCaller, raw: dict[str, An
 
 async def _confirm(access: MemoryAccess, caller: MemoryCaller, raw: dict[str, Any]) -> BaseModel | list[BaseModel]:
     args = EntryArguments.model_validate(raw)
-    return _signal(str(args.id), await access.confirm(caller, args.id))
+    return _signal(args.id, await access.confirm(caller, args.id))
 
 
 async def _flag(access: MemoryAccess, caller: MemoryCaller, raw: dict[str, Any]) -> BaseModel | list[BaseModel]:
     args = FlagArguments.model_validate(raw)
-    return _signal(str(args.id), await access.flag(caller, args.id, args.reason))
+    return _signal(args.id, await access.flag(caller, args.id, args.reason))
 
 
 async def _forget(access: MemoryAccess, caller: MemoryCaller, raw: dict[str, Any]) -> BaseModel | list[BaseModel]:

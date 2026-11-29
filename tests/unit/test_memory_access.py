@@ -329,3 +329,33 @@ async def test_automatic_recall_goes_on_without_memory_when_the_backend_fails(mo
     admission = MemoryToolAdmission(lambda uow: access, caller_for)
     assert await admission._recall(CALLER, "how do I deploy?", None) == (None, 0)
     assert [name for name, _, _ in backend.calls] == ["recall"]
+
+
+async def test_every_tool_that_names_an_item_takes_the_backends_own_opaque_id() -> None:
+    tools, backend, _ = _tools()
+    opaque = "mem_01HZX/workspace:9"
+
+    for name, arguments in (
+        ("memory_get", {"id": opaque}),
+        ("memory_confirm", {"id": opaque}),
+        ("memory_flag", {"id": opaque, "reason": "stale"}),
+        ("memory_forget", {"id": opaque}),
+    ):
+        outcome = await tools.call(CALLER, name, arguments)
+        assert outcome is not None and outcome.error is None, (name, outcome)
+
+    assert [(name, arguments[0]) for name, _, arguments in backend.calls] == [
+        ("get", opaque),
+        ("confirm", opaque),
+        ("flag", opaque),
+        ("forget", opaque),
+    ]
+    empty = await tools.call(CALLER, "memory_get", {"id": ""})
+    assert empty is not None and empty.error is not None and empty.error.startswith("Invalid arguments: id")
+
+
+def test_the_published_tool_schemas_take_an_id_as_a_string() -> None:
+    for tool in MemoryTools.mcp_definitions():
+        properties = tool["inputSchema"].get("properties", {})
+        if "id" in properties:
+            assert properties["id"]["type"] == "string" and "format" not in properties["id"]

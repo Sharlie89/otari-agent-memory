@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from gateway.container import Container
 from gateway.core.unit_of_work import UnitOfWork
+from gateway.exceptions.memory_exceptions import ENTRY_NOT_FOUND
 from gateway.models.memory import MemoryProposal
 from gateway.ports.memory_backend_port import (
     FeedbackReceipt,
@@ -158,3 +159,42 @@ def test_automatic_recall_and_the_tool_loop_run_on_the_resolved_backend(
     assert (recall_name, search_name) == ("recall", "search")
     assert recall_arguments == ("how do I deploy?", (), 2)
     assert ctx.member_id is not None and ctx.can_write and ctx.shares
+
+
+def test_a_backend_whose_ids_are_not_uuids_gets_every_tool(
+    memory_client: TestClient,
+    elsewhere: _Backend,
+    master_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+) -> None:
+    headers = _key(memory_client, master_key_header, db_session_factory)
+
+    got = _call(memory_client, headers, "memory_get", id="ext-1")
+    confirmed = _call(memory_client, headers, "memory_confirm", id="ext-1")
+    flagged = _call(memory_client, headers, "memory_flag", id="ext-1", reason="wrong")
+    forgotten = _call(memory_client, headers, "memory_forget", id="ext-1")
+
+    assert got["structuredContent"]["entry"]["id"] == "ext-1"
+    assert confirmed["structuredContent"]["id"] == flagged["structuredContent"]["id"] == "ext-1"
+    assert forgotten["structuredContent"] == {"id": "ext-1", "versions_deleted": 1}
+    assert [(name, arguments[0]) for name, _, arguments in elsewhere.calls] == [
+        ("get", "ext-1"),
+        ("confirm", "ext-1"),
+        ("flag", "ext-1"),
+        ("forget", "ext-1"),
+    ]
+
+
+def test_otaris_own_memory_reads_an_id_that_is_no_uuid_as_no_entry(
+    memory_client: TestClient, master_key_header: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    headers = _key(memory_client, master_key_header, db_session_factory)
+
+    for tool, arguments in (
+        ("memory_get", {}),
+        ("memory_confirm", {}),
+        ("memory_flag", {"reason": "stale"}),
+        ("memory_forget", {}),
+    ):
+        answer = _call(memory_client, headers, tool, id="ext-1", **arguments)
+        assert answer["isError"] is True and answer["content"][0]["text"] == ENTRY_NOT_FOUND, tool

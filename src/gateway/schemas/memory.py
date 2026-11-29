@@ -65,8 +65,14 @@ class SearchArguments(_Arguments):
         return list(dict.fromkeys(self.kind)) if isinstance(self.kind, list) else [self.kind]
 
 
+# Ids are the backend's own and opaque; Otari passes one back as it got it.
+ITEM_ID_MAX_LENGTH = 255
+
+
 class EntryArguments(_Arguments):
-    id: uuid.UUID = Field(description="The entry's id, as a search returned it.")
+    id: str = Field(
+        min_length=1, max_length=ITEM_ID_MAX_LENGTH, description="The entry's id, exactly as a search returned it."
+    )
 
 
 class ProposeArguments(_Arguments):
@@ -142,7 +148,7 @@ class SignalRecorded(BaseModel):
 
 
 class Forgotten(BaseModel):
-    id: uuid.UUID
+    id: str
     versions_deleted: int
 
 

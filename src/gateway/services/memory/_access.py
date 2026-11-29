@@ -12,7 +12,6 @@ proposal before it is kept; the read records the savings experiment counts; and
 the metering of its own model calls.
 """
 
-import uuid
 from collections.abc import Awaitable, Callable, Collection
 from datetime import UTC, datetime
 
@@ -115,7 +114,7 @@ class MemoryAccess:
             filters = SearchFilters(frozenset(kinds) if kinds is not None else None, since, until)
         return await _answered(backend.search(ctx, query, limit=limit, filters=filters))
 
-    async def get(self, caller: MemoryCaller, item_id: uuid.UUID) -> MemoryItemWithHistory:
+    async def get(self, caller: MemoryCaller, item_id: str) -> MemoryItemWithHistory:
         """One item the caller may recall, with the versions it replaced where the backend keeps them.
 
         Raises:
@@ -123,7 +122,7 @@ class MemoryAccess:
         """
         in_force = await self._service.in_force(caller.workspace_id)
         ctx, backend = await self._open(caller, in_force)
-        return await _answered(backend.get(ctx, str(item_id)))
+        return await _answered(backend.get(ctx, item_id))
 
     async def add(
         self, caller: MemoryCaller, *, text: str, kind: MemoryKind, scope: MemoryScope, external: bool
@@ -148,7 +147,7 @@ class MemoryAccess:
         write = MemoryWrite(text=text, kind=kind, scope=scope, external=external, observed_at=self._now())
         return await _answered(backend.add(ctx, write))
 
-    async def confirm(self, caller: MemoryCaller, item_id: uuid.UUID) -> FeedbackReceipt | None:
+    async def confirm(self, caller: MemoryCaller, item_id: str) -> FeedbackReceipt | None:
         """Say an item held up in use.
 
         Raises:
@@ -158,9 +157,9 @@ class MemoryAccess:
         in_force = await self._service.in_force(caller.workspace_id)
         ctx, backend = await self._open(caller, in_force)
         _require(backend, MemoryCapability.FEEDBACK)
-        return await _answered(backend.confirm(ctx, str(item_id)))
+        return await _answered(backend.confirm(ctx, item_id))
 
-    async def flag(self, caller: MemoryCaller, item_id: uuid.UUID, reason: MemoryFlagReason) -> FeedbackReceipt | None:
+    async def flag(self, caller: MemoryCaller, item_id: str, reason: MemoryFlagReason) -> FeedbackReceipt | None:
         """Say an item is wrong, stale, a duplicate or unsafe.
 
         Raises:
@@ -170,9 +169,9 @@ class MemoryAccess:
         in_force = await self._service.in_force(caller.workspace_id)
         ctx, backend = await self._open(caller, in_force)
         _require(backend, MemoryCapability.FEEDBACK)
-        return await _answered(backend.flag(ctx, str(item_id), reason))
+        return await _answered(backend.flag(ctx, item_id, reason))
 
-    async def forget(self, caller: MemoryCaller, item_id: uuid.UUID) -> int:
+    async def forget(self, caller: MemoryCaller, item_id: str) -> int:
         """Delete an item and every version it replaced; how many versions went.
 
         Raises:
@@ -181,7 +180,7 @@ class MemoryAccess:
         require_write(caller)
         in_force = await self._service.in_force(caller.workspace_id)
         ctx, backend = await self._open(caller, in_force)
-        return await _answered(backend.forget(ctx, str(item_id)))
+        return await _answered(backend.forget(ctx, item_id))
 
     async def _open(self, caller: MemoryCaller, in_force: MemoryInForce) -> tuple[MemoryContext, MemoryBackend]:
         """The call's context, as Otari authorized it, and the backend the workspace's memory is kept in."""
