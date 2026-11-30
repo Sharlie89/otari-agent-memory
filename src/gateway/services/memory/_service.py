@@ -9,7 +9,7 @@ import uuid
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Literal, Protocol
+from typing import ClassVar, Literal, Protocol
 
 from gateway.core.config import GatewayConfig
 from gateway.core.database import DATABASE_ERRORS, describe_database_error
@@ -237,6 +237,11 @@ class MemoryInForce:
     workspace_scope: bool
     write_policy: MemoryWritePolicy
     recall_max_entries: int
+    tombstone_days: int = DEFAULT_TOMBSTONE_DAYS
+
+
+# What the organization's mandated guardrails said of a text written to a memory Otari does not run.
+GuardrailVerdict = Literal["passed", "blocked", "unavailable"]
 
 
 @dataclass(frozen=True)
@@ -344,6 +349,9 @@ class _Switches:
 
 class MemoryService:
     """Store what agents propose and what the consolidator keeps, sealed, and open what a member may recall."""
+
+    # The name Otari's own memory goes by as a backend: the one whose consolidator decides what is kept.
+    BACKEND_NAME: ClassVar[str] = "otari"
 
     def __init__(
         self,
@@ -526,6 +534,7 @@ class MemoryService:
             settings.workspace_scope_enabled,
             settings.write_policy,
             settings.recall_max_entries,
+            settings.tombstone_days,
         )
 
     async def confirm(self, caller: MemoryCaller, entry_id: uuid.UUID) -> SignalReceipt:
@@ -986,6 +995,184 @@ class MemoryService:
             if not await self._repos.proposals.remove_held(workspace_id, proposal_id, scope="workspace"):
                 raise MemoryProposalNotFoundError
         logger.info("Memory proposal %s of workspace %s was discarded by %s", proposal_id, workspace_id, user.id)
+
+    # -- What Otari keeps for a memory backend it does not run ---------------
+
+    async def require_manager(self, user: User, workspace_id: uuid.UUID) -> uuid.UUID:
+        """The workspace's organization, unless ``user`` does not manage the workspace."""
+        return await self._managers_or_fail().require_manager(user, workspace_id)
+
+    async def guardrail_verdict(
+        self, organization_id: uuid.UUID, workspace_id: uuid.UUID, text: str
+    ) -> GuardrailVerdict:
+        """What the organization's mandated guardrails say of ``text``, before another memory service keeps it.
+
+        The mandates the consolidator runs over a proposal of Otari's own memory, run at once. What flagged it is
+        logged by profile, never with the text.
+        """
+        if self._guardrails is None:
+            return "passed"
+        try:
+            mandated = await self._guardrails.mandated(organization_id, workspace_id)
+            if mandated is None:
+                return "passed"
+            outcome = await mandated.check(text)
+        except GuardrailsUnavailableError:
+            logger.warning("A memory write of workspace %s could not be checked by its guardrails", workspace_id)
+            return "unavailable"
+        if outcome.monitored:
+            logger.info(
+                "A memory write of workspace %s was flagged by monitored guardrails %s",
+                workspace_id,
+                ", ".join(outcome.monitored),
+            )
+        if outcome.blocked:
+            logger.info(
+                "A memory write of workspace %s was refused by guardrails %s", workspace_id, ", ".join(outcome.blocked)
+            )
+            return "blocked"
+        return "passed"
+
+    async def forgotten_matches(
+        self,
+        workspace_id: uuid.UUID,
+        *,
+        scope: MemoryScope,
+        owner_user_id: uuid.UUID | None,
+        text: str,
+        api_key_id: str | None,
+    ) -> list[uuid.UUID]:
+        """The live tombstones ``text`` is the forgotten fact of: the same text, or as alike as the scope's floor.
+
+        ``text`` is embedded only where a tombstone of the deployment's embedding model is there to compare with.
+
+        Raises:
+            MemoryModelUnavailableError: such a tombstone is there, and ``text`` could not be embedded.
+        """
+        async with self._uow:
+            marks = await self._store.forgotten_marks(
+                workspace_id,
+                scope=scope,
+                owner_user_id=owner_user_id,
+                text=text,
+                embedding_model=self._models.embedding_model,
+                now=self._now(),
+            )
+        if not marks.embedded:
+            return marks.same_text
+        [vector] = await self._embed([text], workspace_id, api_key_id)
+        return [*marks.same_text, *_forgotten(vector, marks.embedded, self._forgotten_floor(scope))]
+
+    async def mark_forgotten(
+        self, caller: MemoryCaller, *, scope: MemoryScope, texts: Sequence[str], tombstone_days: int
+    ) -> list[uuid.UUID]:
+        """Leave a tombstone for each text of an item another memory service is about to forget; their ids.
+
+        Each keeps a keyed hash of its text, and its embedding where the deployment embeds and the model answers.
+        It lasts ``tombstone_days``.
+
+        Raises:
+            MemorySealingUnavailableError: no data key could be had, so nothing was kept.
+        """
+        embeddings: list[list[float]] | None = None
+        if self._models.embedding_model is not None:
+            try:
+                embeddings = await self._embed(list(texts), caller.workspace_id, caller.api_key_id)
+            except MemoryModelUnavailableError:
+                logger.warning("A forgotten item of workspace %s is remembered by its text alone", caller.workspace_id)
+        now = self._now()
+        async with self._uow:
+            return await self._store.write_text_tombstones(
+                caller.workspace_id,
+                scope=scope,
+                owner_user_id=caller.member_id if scope == "member" else None,
+                texts=texts,
+                embeddings=embeddings,
+                embedding_model=self._models.embedding_model,
+                at=now,
+                expires_at=now + timedelta(days=tombstone_days),
+            )
+
+    async def lift_tombstones(self, workspace_id: uuid.UUID, tombstone_ids: Sequence[uuid.UUID]) -> None:
+        """Delete these tombstones: what they kept out is let back in, or what they marked was never forgotten."""
+        if not tombstone_ids:
+            return
+        async with self._uow:
+            await self._repos.tombstones.lift(workspace_id, tombstone_ids)
+
+    async def hold(
+        self,
+        caller: MemoryCaller,
+        *,
+        text: str,
+        kind: MemoryKind,
+        external: bool,
+        observed_at: datetime,
+        reason: MemoryReviewReason,
+    ) -> uuid.UUID:
+        """Keep a shared write to another memory service for an admin, sealed; its id. It shows in the review queue.
+
+        Raises:
+            MemorySealingUnavailableError: no data key could be had, so nothing was kept.
+        """
+        async with self._uow:
+            proposal_id = await self._store.write_proposal(
+                ProposalDraft(
+                    workspace_id=caller.workspace_id,
+                    scope="workspace",
+                    owner_user_id=None,
+                    kind=kind,
+                    trust="external" if external else "agent",
+                    text=text,
+                    provenance=Provenance(
+                        author_user_id=caller.member_id,
+                        api_key_id=caller.api_key_id,
+                        session_id=caller.session_id,
+                        model=caller.model,
+                    ),
+                    observed_at=observed_at,
+                )
+            )
+            await self._repos.proposals.hold_for_review(caller.workspace_id, proposal_id, reason)
+        logger.info("A memory write of workspace %s is held for an admin (%s)", caller.workspace_id, reason)
+        return proposal_id
+
+    async def held_write(self, user: User, workspace_id: uuid.UUID, proposal_id: uuid.UUID) -> OpenedProposal:
+        """A held shared proposal an admin is approving, to hand to another memory service.
+
+        Raises:
+            MemoryProposalNotFoundError: the workspace has no shared proposal waiting for review by that id.
+            MemoryApprovalRefusedError: the text carries a credential or personal data.
+        """
+        await self.require_manager(user, workspace_id)
+        async with self._uow:
+            proposal = await self._store.held_proposal(workspace_id, proposal_id)
+        if proposal is None:
+            raise MemoryProposalNotFoundError
+        finding = screen(proposal.text)
+        if finding is not None:
+            raise MemoryApprovalRefusedError(finding)
+        return proposal
+
+    async def hold_again(self, workspace_id: uuid.UUID, proposal_id: uuid.UUID, reason: MemoryReviewReason) -> None:
+        """Leave a held proposal waiting for an admin, for ``reason`` now."""
+        async with self._uow:
+            await self._repos.proposals.hold_for_review(workspace_id, proposal_id, reason)
+
+    async def settle_held(
+        self, user: User, workspace_id: uuid.UUID, proposal_id: uuid.UUID, *, lift: Sequence[uuid.UUID] = ()
+    ) -> None:
+        """Delete a held proposal another memory service now keeps, and lift the tombstones its approval let past."""
+        async with self._uow:
+            await self._repos.proposals.remove(workspace_id, proposal_id)
+            if lift:
+                await self._repos.tombstones.lift(workspace_id, lift)
+        logger.info(
+            "Memory proposal %s of workspace %s was approved by %s and handed to its memory backend",
+            proposal_id,
+            workspace_id,
+            user.id,
+        )
 
     def _managers_or_fail(self) -> WorkspaceManagers:
         if self._managers is None:

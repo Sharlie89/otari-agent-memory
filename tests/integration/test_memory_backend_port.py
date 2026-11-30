@@ -181,6 +181,7 @@ def test_a_backend_whose_ids_are_not_uuids_gets_every_tool(
         ("get", "ext-1"),
         ("confirm", "ext-1"),
         ("flag", "ext-1"),
+        ("get", "ext-1"),
         ("forget", "ext-1"),
     ]
 

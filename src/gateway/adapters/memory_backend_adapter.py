@@ -35,8 +35,6 @@ from gateway.ports.memory_backend_port import (
 from gateway.ports.memory_backend_resolver_port import MemoryBackendResolver
 from gateway.services.memory import MemoryCaller, MemoryRefusal, MemoryService, OpenedEntry, SignalReceipt
 
-OTARI_BACKEND = "otari"
-
 
 class OtariMemoryBackend(MemoryBackend):
     """Otari's own memory, on one Unit of Work's memory service."""
@@ -46,7 +44,7 @@ class OtariMemoryBackend(MemoryBackend):
 
     @property
     def name(self) -> str:
-        return OTARI_BACKEND
+        return MemoryService.BACKEND_NAME
 
     @property
     def capabilities(self) -> frozenset[MemoryCapability]:

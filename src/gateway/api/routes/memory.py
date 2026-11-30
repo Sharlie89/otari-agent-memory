@@ -351,14 +351,16 @@ async def get_memory_review_queue(
     },
 )
 async def approve_memory_proposal(
-    service: MemoryServiceDep, current_identity: CurrentIdentity, workspace_id: uuid.UUID, proposal_id: uuid.UUID
+    access: MemoryAccessDep, current_identity: CurrentIdentity, workspace_id: uuid.UUID, proposal_id: uuid.UUID
 ) -> None:
     """Vouch for a held proposal: the consolidator's next pass applies it as reviewed.
 
     Neither the review policy nor a mandated guardrail holds it again. One held over an entry, a conflict or a
-    change to a reviewed entry, replaces that entry as its next version.
+    change to a reviewed entry, replaces that entry as its next version. Where another memory service keeps the
+    workspace's memory, it is handed to that service now, unless it is a fact the workspace forgot, which waits
+    again for that.
     """
-    await service.approve(current_identity, workspace_id, proposal_id)
+    await access.approve(current_identity, workspace_id, proposal_id)
 
 
 @workspace_router.post(
