@@ -357,7 +357,12 @@ ProviderSettingValue = str | int | float | bool
 MemoryProviderKind = Literal["builtin", "external"]
 MemoryProviderSource = Literal["deployment", "organization", "workspace"]
 MemoryProviderUnavailableReason = Literal[
-    "provider_removed", "provider_disabled", "locality_not_allowed", "type_not_installed", "credential_unreadable"
+    "provider_removed",
+    "provider_disabled",
+    "locality_not_allowed",
+    "type_not_installed",
+    "credential_unreadable",
+    "not_allowed",
 ]
 PROVIDER_SETTINGS_MAX = 32
 # How a change that moves workspaces to another provider is applied, once its impact was shown.
@@ -374,6 +379,7 @@ class MemoryProviderSettingFieldPublic(BaseModel):
     description: str
     minimum: float | None
     maximum: float | None
+    choices: list[str] = Field(description="For a string setting, the only values it takes; empty takes any text.")
 
 
 class MemoryProviderTypePublic(BaseModel):

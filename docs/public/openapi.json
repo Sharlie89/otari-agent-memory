@@ -8745,7 +8745,8 @@
                   "provider_disabled",
                   "locality_not_allowed",
                   "type_not_installed",
-                  "credential_unreadable"
+                  "credential_unreadable",
+                  "not_allowed"
                 ],
                 "type": "string"
               },
@@ -17128,6 +17129,14 @@
       "MemoryProviderSettingFieldPublic": {
         "description": "One setting a workspace may choose for a provider type, handed to its backend as it is.",
         "properties": {
+          "choices": {
+            "description": "For a string setting, the only values it takes; empty takes any text.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Choices",
+            "type": "array"
+          },
           "default": {
             "anyOf": [
               {
@@ -17197,7 +17206,8 @@
           "default",
           "description",
           "minimum",
-          "maximum"
+          "maximum",
+          "choices"
         ],
         "title": "MemoryProviderSettingFieldPublic",
         "type": "object"

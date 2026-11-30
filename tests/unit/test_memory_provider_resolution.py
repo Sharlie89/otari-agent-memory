@@ -6,12 +6,13 @@ this build lacks, and which switches the provider that comes out takes.
 """
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from typing import cast
 
 import pytest
 
-from gateway.api.deps import build_memory_backend_factory, builtin_backend_placeholder
-from gateway.ports.memory_backend_port import MemoryBackend, MemoryBackendError, MemoryCapability
+from gateway.adapters.memory_backend_adapter import OtariMemoryBackend
+from gateway.ports.memory_backend_port import MemoryBackend, MemoryBackendError, MemoryCapability, MemoryContext
 from gateway.services.memory import (
     EffectiveMemoryProvider,
     ExternalProviderConfig,
@@ -25,6 +26,7 @@ from gateway.services.memory import (
     WorkspaceProviderChoice,
 )
 from gateway.services.memory._provider_resolution import (
+    BUILTIN_CAPABILITIES,
     KnownWorkspace,
     Levels,
     backend_settings,
@@ -35,7 +37,7 @@ from gateway.services.memory._provider_resolution import (
     supported_switches,
     unsupported_changes,
 )
-from gateway.services.memory._provider_service import masked_api_base
+from gateway.services.memory._provider_service import MemoryProviderUnavailableError, masked_api_base
 
 CLOUD_ID = uuid.UUID("00000000-0000-0000-0000-00000000c10d")
 LOCAL_ID = uuid.UUID("00000000-0000-0000-0000-0000000010ca")
@@ -43,12 +45,18 @@ GONE_ID = uuid.UUID("00000000-0000-0000-0000-000000000901")
 
 
 class _Backend:
-    """Stands in for a provider's backend: only its identity is asserted."""
+    """Stands in for a provider's backend: what it was built from, and the context each recall was handed."""
 
-    def __init__(self, config: ExternalProviderConfig) -> None:
+    def __init__(self, config: ExternalProviderConfig, settings: Mapping[str, object] | None = None) -> None:
         self.config = config
+        self.settings = dict(settings or {})
         self.name = config.type
         self.capabilities = config.capabilities
+        self.recalled: list[MemoryContext] = []
+
+    async def recall(self, ctx: MemoryContext, turn: str, context: Sequence[str], *, limit: int) -> list[object]:
+        self.recalled.append(ctx)
+        return []
 
 
 async def _probe(config: ExternalProviderConfig) -> frozenset[MemoryCapability]:
@@ -396,37 +404,63 @@ def _config() -> ExternalProviderConfig:
     )
 
 
-def test_the_factory_builds_a_stored_provider_through_its_type() -> None:
+def _unbuildable_builtin() -> MemoryBackend:
+    raise AssertionError("Otari's own memory was built for a stored provider")
+
+
+@pytest.mark.asyncio
+async def test_the_factory_builds_a_stored_provider_through_its_type_and_hands_every_call_its_settings() -> None:
+    built: list[_Backend] = []
+
+    def build(config: ExternalProviderConfig, settings: Mapping[str, object]) -> MemoryBackend:
+        built.append(_Backend(config, settings))
+        return built[-1]  # type: ignore[return-value]
+
+    types = MemoryProviderTypes([MemoryProviderType(type="fake", label="Fake", build=build, probe=_probe)])
     effective = EffectiveMemoryProvider(kind="external", source="organization", provider_id=CLOUD_ID)
+    selected = SelectedMemoryProvider(effective, _config(), {"top_k": 12})
 
-    backend = build_memory_backend_factory(TYPES).build(SelectedMemoryProvider(effective, _config()))
+    backend = MemoryBackendFactory(types).build(selected, _unbuildable_builtin)
+    await backend.recall(MemoryContext(None, uuid.uuid4(), uuid.uuid4()), "deploy", (), limit=3)
 
-    assert isinstance(backend, _Backend)
-    assert backend.config.api_key == "secret-key"
+    [inner] = built
+    assert (inner.config.api_key, inner.settings, backend.name) == ("secret-key", {"top_k": 12}, "fake")
+    assert dict(inner.recalled[0].settings) == {"top_k": 12}
 
 
-def test_the_factory_refuses_a_selection_that_cannot_serve() -> None:
+def test_the_factory_refuses_a_selection_that_cannot_serve_with_its_reason() -> None:
     effective = EffectiveMemoryProvider(
         kind="external", source="organization", provider_id=CLOUD_ID, unavailable="provider_disabled"
     )
 
-    with pytest.raises(MemoryBackendError, match="provider_disabled"):
-        build_memory_backend_factory(TYPES).build(SelectedMemoryProvider(effective))
+    with pytest.raises(MemoryProviderUnavailableError, match="provider_disabled") as refused:
+        MemoryBackendFactory(TYPES).build(SelectedMemoryProvider(effective), _unbuildable_builtin)
+
+    assert isinstance(refused.value, MemoryBackendError) and refused.value.reason == "provider_disabled"
 
 
-def test_the_factory_hands_otaris_own_memory_to_the_builtin_builder() -> None:
-    built: list[SelectedMemoryProvider] = []
+def test_the_factory_refuses_a_backend_that_presents_itself_as_otaris_own_memory() -> None:
+    def build(config: ExternalProviderConfig, settings: Mapping[str, object]) -> MemoryBackend:
+        backend = _Backend(config)
+        backend.name = "otari"
+        return backend  # type: ignore[return-value]
 
-    def builtin(selected: SelectedMemoryProvider) -> MemoryBackend:
-        built.append(selected)
-        return _Backend(_config())  # type: ignore[return-value]
+    types = MemoryProviderTypes([MemoryProviderType(type="fake", label="Fake", build=build, probe=_probe)])
+    effective = EffectiveMemoryProvider(kind="external", source="organization", provider_id=CLOUD_ID)
 
+    with pytest.raises(MemoryProviderUnavailableError, match="reserved_name"):
+        MemoryBackendFactory(types).build(SelectedMemoryProvider(effective, _config()), _unbuildable_builtin)
+
+
+def test_the_factory_builds_otaris_own_memory_with_the_builtin_builder() -> None:
+    own = cast(MemoryBackend, _Backend(_config()))
     selected = SelectedMemoryProvider(EffectiveMemoryProvider(kind="builtin", source="deployment"))
-    MemoryBackendFactory(TYPES, builtin).build(selected)
 
-    assert built == [selected]
-    with pytest.raises(MemoryBackendError):
-        builtin_backend_placeholder(selected)
+    assert MemoryBackendFactory(TYPES).build(selected, lambda: own) is own
+
+
+def test_otaris_own_memory_is_resolved_with_what_its_backend_declares() -> None:
+    assert BUILTIN_CAPABILITIES == OtariMemoryBackend(None).capabilities  # type: ignore[arg-type]
 
 
 def test_a_decrypted_key_is_never_in_a_configs_repr() -> None:

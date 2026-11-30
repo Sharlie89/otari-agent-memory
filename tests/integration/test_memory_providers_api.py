@@ -52,7 +52,7 @@ async def _probe(config: ExternalProviderConfig) -> frozenset[MemoryCapability]:
     return answer
 
 
-def _build(config: ExternalProviderConfig) -> Any:
+def _build(config: ExternalProviderConfig, settings: Any) -> Any:
     return config
 
 

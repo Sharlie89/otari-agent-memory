@@ -37,6 +37,8 @@ if "gateway" in sys.modules:
     del sys.modules["gateway"]
 
 from gateway.api.deps import (
+    app_memory_provider_types,
+    build_app_memory_provider_service,
     build_app_memory_service,
     build_hosted_provider_service,
     build_unavailable_model_reporter,
@@ -483,6 +485,8 @@ def _refresh_process_state(app: FastAPI, config: GatewayConfig) -> None:
         membership_listener=get_membership_listener,
         hosted_provider_service=functools.partial(build_hosted_provider_service, config=config),
         memory_service=functools.partial(build_app_memory_service, state=app.state),
+        memory_providers=functools.partial(build_app_memory_provider_service, state=app.state),
+        memory_provider_types=functools.partial(app_memory_provider_types, app.state),
     )
     app.state.unavailable_model_reporter = build_unavailable_model_reporter(config)
     install_rate_limits(app, config)

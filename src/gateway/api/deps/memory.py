@@ -16,7 +16,7 @@ from starlette.datastructures import State
 from gateway.api.deps._base import ContainerDep, get_config, get_container, get_unit_of_work
 from gateway.api.deps.auth import extract_credential_token, verify_api_key
 from gateway.api.deps.traces import _person, is_workspace_member
-from gateway.container import Container
+from gateway.container import Container, memory_provider_types
 from gateway.core.config import GatewayConfig
 from gateway.core.database import get_db
 from gateway.core.unit_of_work import UnitOfWork
@@ -24,7 +24,6 @@ from gateway.exceptions.memory_exceptions import NOT_A_MEMBER
 from gateway.models.api_keys import APIKey
 from gateway.models.tenancy import MANAGEMENT_ROLES
 from gateway.ports.content_key_port import ContentKeyPort
-from gateway.ports.memory_backend_port import MemoryBackend, MemoryBackendError
 from gateway.ports.memory_backend_resolver_port import MemoryBackendResolver
 from gateway.ports.memory_ranking_port import MemoryRankingPort
 from gateway.ports.model_provider_port import ModelProviderPort
@@ -32,7 +31,6 @@ from gateway.repositories.memory import MemoryRepositories
 from gateway.repositories.tenancy import OrganizationMemberRepository, WorkspaceMemberRepository, WorkspaceRepository
 from gateway.services.memory import (
     MemoryAccess,
-    MemoryBackendFactory,
     MemoryCaller,
     MemoryModels,
     MemoryProviderService,
@@ -40,7 +38,6 @@ from gateway.services.memory import (
     MemoryService,
     MemoryToolAdmission,
     RecallVectors,
-    SelectedMemoryProvider,
     WorkspaceKeys,
 )
 from gateway.services.tenancy import ManagerChecks, OrganizationService
@@ -103,40 +100,23 @@ def build_memory_service(
     )
 
 
-def default_memory_provider_types() -> MemoryProviderTypes:
-    """The memory provider types this build can connect.
-
-    The registration point for external providers: an adapter for a provider type (``everos``,
-    ``otari-protocol``, ``mem0``) registers its ``MemoryProviderType`` here. None ships yet, so a deployment offers
-    Otari's own memory alone until one does.
-    """
-    return MemoryProviderTypes()
-
-
 def get_memory_provider_types(request: Request) -> MemoryProviderTypes:
-    """This app's memory provider types, built on first use and held for every request."""
-    types: MemoryProviderTypes | None = getattr(request.app.state, "memory_provider_types", None)
+    """This app's memory provider types, the ones the container's resolver builds from too."""
+    return app_memory_provider_types(request.app.state)
+
+
+def app_memory_provider_types(state: State) -> MemoryProviderTypes:
+    """The memory provider types ``state`` holds, registered by the composition root on first use."""
+    types: MemoryProviderTypes | None = getattr(state, "memory_provider_types", None)
     if types is None:
-        types = default_memory_provider_types()
-        request.app.state.memory_provider_types = types
+        types = memory_provider_types()
+        state.memory_provider_types = types
     return types
 
 
-def builtin_backend_placeholder(selected: SelectedMemoryProvider) -> MemoryBackend:
-    """PLACEHOLDER until Otari's own memory is an adapter of ``MemoryBackend``: the built-in backend's builder.
-
-    The memory service still serves Otari's own memory directly, so nothing calls this on a request yet. The
-    change that makes the built-in memory an adapter replaces it with a builder over the request's Unit of Work.
-
-    Raises:
-        MemoryBackendError: always.
-    """
-    raise MemoryBackendError("Otari's own memory is not built through a MemoryBackend yet")
-
-
-def build_memory_backend_factory(types: MemoryProviderTypes) -> MemoryBackendFactory:
-    """What builds the backend a workspace's selected memory provider names."""
-    return MemoryBackendFactory(types, builtin_backend_placeholder)
+def build_app_memory_provider_service(uow: UnitOfWork, state: State) -> MemoryProviderService:
+    """The provider service the container's resolver selects a workspace's provider with, on ``uow``."""
+    return build_memory_provider_service(uow, app_memory_provider_types(state))
 
 
 def build_memory_provider_service(

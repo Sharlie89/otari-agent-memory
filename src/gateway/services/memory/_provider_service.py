@@ -27,7 +27,20 @@ from gateway.exceptions.shared_exceptions import SecretBoxUnavailableTenancyErro
 from gateway.log_config import logger
 from gateway.models.memory import MemoryProvider
 from gateway.models.tenancy import User
-from gateway.ports.memory_backend_port import MemoryBackend, MemoryBackendError, MemoryCapability
+from gateway.ports.memory_backend_port import (
+    FeedbackReceipt,
+    MemoryBackend,
+    MemoryBackendError,
+    MemoryCapability,
+    MemoryContext,
+    MemoryFlagReason,
+    MemoryItem,
+    MemoryItemWithHistory,
+    MemoryWrite,
+    SearchFilters,
+    WriteReceipt,
+)
+from gateway.ports.memory_backend_resolver_port import MemoryBackendChoices, MemoryBackendOption
 from gateway.repositories.memory import MemoryRepositories
 from gateway.schemas.memory import (
     EffectiveMemoryProviderPublic,
@@ -56,6 +69,7 @@ from gateway.services.memory._provider_resolution import (
     BUILTIN_CAPABILITIES,
     BUILTIN_NAME,
     EffectiveMemoryProvider,
+    OrganizationProviderChoice,
     StoredProvider,
     WorkspaceProviderChoice,
     backend_settings,
@@ -73,6 +87,7 @@ from gateway.services.memory._provider_types import (
     ProviderSettingField,
     SettingValue,
 )
+from gateway.services.memory._service import MemoryService
 from gateway.services.secret_box import (
     SecretBoxUnavailableError,
     SecretDecryptionError,
@@ -115,30 +130,93 @@ class SelectedMemoryProvider:
         return self.effective.kind == "builtin"
 
 
-BuildBuiltinBackend = Callable[[SelectedMemoryProvider], MemoryBackend]
+class MemoryProviderUnavailableError(MemoryBackendError):
+    """The workspace's selected memory provider cannot serve. ``reason`` is the one its pages show.
+
+    Every path that meets a backend error already answers that memory is unavailable; this one says why in logs.
+    """
+
+    def __init__(self, provider: str, reason: str) -> None:
+        super().__init__(f"The memory provider {provider} cannot serve: {reason}")
+        self.provider = provider
+        self.reason = reason
+
+
+class _WithSettings(MemoryBackend):
+    """A stored provider's backend that hands every call the workspace's settings for it in ``MemoryContext``."""
+
+    def __init__(self, backend: MemoryBackend, settings: Mapping[str, SettingValue]) -> None:
+        self._backend = backend
+        self._settings = dict(settings)
+
+    @property
+    def name(self) -> str:
+        return self._backend.name
+
+    @property
+    def capabilities(self) -> frozenset[MemoryCapability]:
+        return self._backend.capabilities
+
+    def _ctx(self, ctx: MemoryContext) -> MemoryContext:
+        return dataclasses.replace(ctx, settings=self._settings)
+
+    async def recall(self, ctx: MemoryContext, turn: str, context: Sequence[str], *, limit: int) -> list[MemoryItem]:
+        return await self._backend.recall(self._ctx(ctx), turn, context, limit=limit)
+
+    async def search(
+        self, ctx: MemoryContext, query: str, *, limit: int, filters: SearchFilters | None = None
+    ) -> list[MemoryItem]:
+        return await self._backend.search(self._ctx(ctx), query, limit=limit, filters=filters)
+
+    async def get(self, ctx: MemoryContext, item_id: str) -> MemoryItemWithHistory:
+        return await self._backend.get(self._ctx(ctx), item_id)
+
+    async def add(self, ctx: MemoryContext, write: MemoryWrite) -> WriteReceipt:
+        return await self._backend.add(self._ctx(ctx), write)
+
+    async def forget(self, ctx: MemoryContext, item_id: str) -> int:
+        return await self._backend.forget(self._ctx(ctx), item_id)
+
+    async def confirm(self, ctx: MemoryContext, item_id: str) -> FeedbackReceipt | None:
+        return await self._backend.confirm(self._ctx(ctx), item_id)
+
+    async def flag(self, ctx: MemoryContext, item_id: str, reason: MemoryFlagReason) -> FeedbackReceipt | None:
+        return await self._backend.flag(self._ctx(ctx), item_id, reason)
+
+    async def erase(self, workspace_id: uuid.UUID) -> None:
+        await self._backend.erase(workspace_id)
 
 
 class MemoryBackendFactory:
-    """Builds the backend a selection names: Otari's own through ``builtin``, a stored provider through its type."""
+    """Builds the backend a selection names: Otari's own through ``builtin``, a stored provider through its type.
 
-    def __init__(self, types: MemoryProviderTypes, builtin: BuildBuiltinBackend) -> None:
+    A stored provider's backend is built from what was stored, its declared capabilities included, so building one
+    makes no call to the provider.
+    """
+
+    def __init__(self, types: MemoryProviderTypes) -> None:
         self._types = types
-        self._builtin = builtin
 
-    def build(self, selected: SelectedMemoryProvider) -> MemoryBackend:
-        """The backend to call for ``selected``.
+    def build(self, selected: SelectedMemoryProvider, builtin: Callable[[], MemoryBackend]) -> MemoryBackend:
+        """The backend to call for ``selected``; ``builtin`` builds Otari's own.
 
         Raises:
-            MemoryBackendError: the selected provider cannot serve, so memory is unavailable for the workspace.
+            MemoryProviderUnavailableError: the selected provider cannot serve, so memory is unavailable.
         """
-        if not selected.available:
-            raise MemoryBackendError(f"memory provider unavailable: {selected.effective.unavailable}")
+        effective = selected.effective
+        if effective.unavailable is not None:
+            raise MemoryProviderUnavailableError(effective.name, effective.unavailable)
         if selected.is_builtin:
-            return self._builtin(selected)
+            return builtin()
         provider_type = self._types.get(selected.config.type) if selected.config is not None else None
         if selected.config is None or provider_type is None:
-            raise MemoryBackendError("memory provider unavailable: type_not_installed")
-        return provider_type.build(selected.config)
+            raise MemoryProviderUnavailableError(effective.name, "type_not_installed")
+        settings = {key: value for key, value in selected.settings.items() if value is not None}
+        backend = provider_type.build(selected.config, settings)
+        # Otari decides by this name which writes its own consolidator checks; another provider never takes it.
+        if backend.name == MemoryService.BACKEND_NAME:
+            raise MemoryProviderUnavailableError(effective.name, "reserved_name")
+        return _WithSettings(backend, settings)
 
 
 def _stored(row: MemoryProvider) -> StoredProvider:
@@ -178,6 +256,16 @@ def masked_api_base(api_base: str | None) -> str | None:
     if ":" in host:
         host = f"[{host}]"
     return urlunsplit((parts.scheme, f"{host}{port}", parts.path, "", ""))
+
+
+def _backend_option(effective: EffectiveMemoryProvider) -> MemoryBackendOption:
+    return MemoryBackendOption(
+        provider_id=effective.backend,
+        name=effective.name,
+        routing_locality=effective.routing_locality,
+        capabilities=effective.capabilities,
+        available=effective.available,
+    )
 
 
 def _effective_public(effective: EffectiveMemoryProvider) -> EffectiveMemoryProviderPublic:
@@ -228,6 +316,7 @@ def _field_public(setting: ProviderSettingField) -> MemoryProviderSettingFieldPu
         description=setting.description,
         minimum=setting.minimum,
         maximum=setting.maximum,
+        choices=list(setting.choices),
     )
 
 
@@ -241,6 +330,12 @@ def _type_public(provider_type: MemoryProviderType) -> MemoryProviderTypePublic:
         requires_api_base=provider_type.requires_api_base,
         requires_api_key=provider_type.requires_api_key,
     )
+
+
+def _require_own_name(name: str) -> None:
+    """Refuse a name that reads as Otari's own memory, which no connected provider may present itself as."""
+    if name.strip().casefold() in {MemoryService.BACKEND_NAME, BUILTIN_NAME.casefold(), "builtin", "otari memory"}:
+        raise InvalidMemoryProviderError("That name is Otari's own memory's. Give the provider a name of its own.")
 
 
 def _normalized_base(api_base: str | None) -> str | None:
@@ -276,16 +371,83 @@ class MemoryProviderService:
     # -- What the request path calls ------------------------------------------
 
     async def select(self, organization_id: uuid.UUID | None, workspace_id: uuid.UUID) -> SelectedMemoryProvider:
-        """The provider the workspace's memory runs on, its key decrypted, and the settings its backend gets."""
+        """The provider the workspace's memory runs on, its key decrypted, and the settings its backend gets.
+
+        ``organization_id`` may be None, as a call about a whole workspace names none: the workspace's row says.
+        """
         async with self._uow:
-            providers = await self._providers()
-            organization = await self._repos.organizations.of_organization(organization_id) if organization_id else None
-            row = await self._repos.settings.of_workspace(workspace_id)
-            stored: MemoryProvider | None = None
-            choice = workspace_choice(row)
-            effective = resolve_workspace_provider(providers, organization_choice(organization), choice, self._types)
-            if effective.kind == "external" and effective.available and effective.provider_id is not None:
-                stored = await self._repos.providers.get(effective.provider_id)
+            levels = await self._levels_of(organization_id, workspace_id)
+            providers, organization, choice = levels
+            effective = resolve_workspace_provider(providers, organization, choice, self._types)
+            stored = await self._stored_if_serving(effective)
+        return self._selected(effective, stored, choice)
+
+    async def select_provider(
+        self, organization_id: uuid.UUID | None, workspace_id: uuid.UUID, provider_id: uuid.UUID | None
+    ) -> SelectedMemoryProvider:
+        """A provider other than the workspace's own, for a session that compares it: one it could choose.
+
+        ``provider_id`` None is Otari's own memory. A provider the workspace could not choose (its organization
+        does not let it, or the provider is off, not in the build, or of a locality the organization leaves out)
+        is selected as unavailable, as the workspace's own would be.
+        """
+        async with self._uow:
+            providers, organization, choice = await self._levels_of(organization_id, workspace_id)
+            current = resolve_workspace_provider(providers, organization, choice, self._types)
+            effective = self._challenger(providers, organization, current, provider_id)
+            stored = await self._stored_if_serving(effective)
+        return self._selected(effective, stored, choice)
+
+    async def choices(self, organization_id: uuid.UUID | None, workspace_id: uuid.UUID) -> MemoryBackendChoices:
+        """The provider the workspace runs on, and the others it could compare it with."""
+        async with self._uow:
+            providers, organization, choice = await self._levels_of(organization_id, workspace_id)
+        current = resolve_workspace_provider(providers, organization, choice, self._types)
+        candidates: list[uuid.UUID | None] = [None, *providers]
+        challengers = [
+            effective
+            for candidate in candidates
+            if (effective := self._challenger(providers, organization, current, candidate)).available
+            and (effective.kind, effective.backend) != (current.kind, current.backend)
+        ]
+        return MemoryBackendChoices(
+            current=_backend_option(current), challengers=tuple(_backend_option(each) for each in challengers)
+        )
+
+    def _challenger(
+        self,
+        providers: Mapping[uuid.UUID, StoredProvider],
+        organization: OrganizationProviderChoice,
+        current: EffectiveMemoryProvider,
+        provider_id: uuid.UUID | None,
+    ) -> EffectiveMemoryProvider:
+        """``provider_id`` as the workspace would get it by choosing it; unavailable where it could not choose it."""
+        as_chosen = WorkspaceProviderChoice(
+            mode="builtin" if provider_id is None else "external", provider_id=provider_id, pinned=True
+        )
+        effective = resolve_workspace_provider(providers, organization, as_chosen, self._types)
+        is_current = (effective.kind, effective.backend) == (current.kind, current.backend)
+        if not organization.workspaces_choose and not is_current and effective.available:
+            return dataclasses.replace(effective, unavailable="not_allowed")
+        return effective
+
+    async def _levels_of(
+        self, organization_id: uuid.UUID | None, workspace_id: uuid.UUID
+    ) -> tuple[dict[uuid.UUID, StoredProvider], OrganizationProviderChoice, WorkspaceProviderChoice]:
+        providers = await self._providers()
+        row = await self._repos.settings.of_workspace(workspace_id)
+        organization_id = organization_id or (row.organization_id if row is not None else None)
+        organization = await self._repos.organizations.of_organization(organization_id) if organization_id else None
+        return providers, organization_choice(organization), workspace_choice(row)
+
+    async def _stored_if_serving(self, effective: EffectiveMemoryProvider) -> MemoryProvider | None:
+        if effective.kind == "external" and effective.available and effective.provider_id is not None:
+            return await self._repos.providers.get(effective.provider_id)
+        return None
+
+    def _selected(
+        self, effective: EffectiveMemoryProvider, stored: MemoryProvider | None, choice: WorkspaceProviderChoice
+    ) -> SelectedMemoryProvider:
         if effective.kind == "builtin" or not effective.available or stored is None:
             return SelectedMemoryProvider(effective)
         try:
@@ -346,6 +508,7 @@ class MemoryProviderService:
             SecretBoxUnavailableTenancyError: no usable ``OTARI_SECRET_KEY``.
         """
         provider_type = self._type_or_fail(body.type)
+        _require_own_name(body.name)
         api_base = _normalized_base(body.api_base)
         await self._check_address(provider_type, api_base, has_key=body.api_key is not None)
         if body.is_default and not body.enabled:
@@ -425,6 +588,7 @@ class MemoryProviderService:
                 # Making it the default moves every inheriting level to it; ending it, back to Otari's own memory.
                 await self._confirm_default(row.id if is_default else None, patch.moves)
             if patch.name is not None:
+                _require_own_name(patch.name)
                 row.name = patch.name.strip() or row.name
             row.api_base = api_base
             if not keeps_key:

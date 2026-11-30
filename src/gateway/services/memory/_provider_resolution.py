@@ -30,7 +30,12 @@ from gateway.services.memory._provider_types import BUILTIN_ONLY_SWITCHES, Memor
 ProviderKind = Literal["builtin", "external"]
 ProviderSource = Literal["deployment", "organization", "workspace"]
 UnavailableReason = Literal[
-    "provider_removed", "provider_disabled", "locality_not_allowed", "type_not_installed", "credential_unreadable"
+    "provider_removed",
+    "provider_disabled",
+    "locality_not_allowed",
+    "type_not_installed",
+    "credential_unreadable",
+    "not_allowed",
 ]
 
 BUILTIN_NAME: Final = "Otari"

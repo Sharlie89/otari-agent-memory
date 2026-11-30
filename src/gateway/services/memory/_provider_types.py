@@ -61,6 +61,8 @@ class ProviderSettingField:
     description: str = ""
     minimum: float | None = None
     maximum: float | None = None
+    # For a string setting, the only values it takes; empty takes any text.
+    choices: tuple[str, ...] = ()
 
     def check(self, value: object) -> SettingValue:
         """``value`` as this setting keeps it.
@@ -75,6 +77,8 @@ class ProviderSettingField:
         if self.kind == "string":
             if not isinstance(value, str) or len(value) > SETTING_STRING_MAX_LENGTH:
                 raise ValueError(f"{self.label} must be text of at most {SETTING_STRING_MAX_LENGTH} characters.")
+            if self.choices and value not in self.choices:
+                raise ValueError(f"{self.label} must be one of {', '.join(self.choices)}.")
             return value
         if isinstance(value, bool) or not isinstance(value, int | float):
             raise ValueError(f"{self.label} must be a number.")
@@ -89,7 +93,7 @@ class ProviderSettingField:
         return value
 
 
-BuildBackend = Callable[[ExternalProviderConfig], MemoryBackend]
+BuildBackend = Callable[[ExternalProviderConfig, Mapping[str, "SettingValue"]], MemoryBackend]
 ProbeCapabilities = Callable[[ExternalProviderConfig], Awaitable[frozenset[MemoryCapability]]]
 
 
@@ -97,6 +101,8 @@ ProbeCapabilities = Callable[[ExternalProviderConfig], Awaitable[frozenset[Memor
 class MemoryProviderType:
     """A kind of memory provider: how to build its backend, ask what it can do, and what a workspace may set.
 
+    ``build`` takes the stored provider and the workspace's settings for it, and makes no call: the backend it
+    builds answers ``capabilities`` from ``config.capabilities``, what the provider declared when last asked.
     ``probe`` asks the provider for the capabilities it declares, and raises
     :class:`~gateway.ports.memory_backend_port.MemoryBackendError` when it cannot answer. ``default_capabilities``
     are assumed until it first does.

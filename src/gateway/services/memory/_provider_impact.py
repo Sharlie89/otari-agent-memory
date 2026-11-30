@@ -172,4 +172,3 @@ class ProviderMoves:
             return True
         row = rows.get(move.workspace_id)
         return move.before.kind == "external" and row is not None and row.enabled
-

@@ -16,7 +16,7 @@ A provider a level chose is restricted from deletion rather than cascaded, so
 no level loses its provider without someone choosing another.
 
 Revision ID: b3e8f1a6c2d4
-Revises: 74ee86cd94e7
+Revises: 3f7a9c1e5b20
 Create Date: 2026-11-28
 """
 
@@ -26,7 +26,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "b3e8f1a6c2d4"
-down_revision: str | Sequence[str] | None = "74ee86cd94e7"
+down_revision: str | Sequence[str] | None = "3f7a9c1e5b20"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
