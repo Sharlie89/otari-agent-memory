@@ -25,7 +25,11 @@ from gateway.services.memory import (
     WorkspaceProviderChoice,
 )
 from gateway.services.memory._provider_resolution import (
+    KnownWorkspace,
+    Levels,
     backend_settings,
+    moved_organizations,
+    moves,
     resolve_organization_provider,
     resolve_workspace_provider,
     supported_switches,
@@ -231,20 +235,25 @@ def test_otaris_own_memory_takes_every_switch() -> None:
     assert all(supported_switches(builtin).values())
 
 
-def test_a_provider_takes_a_switch_only_with_the_capability_it_needs() -> None:
-    plain = _provider(CLOUD_ID, is_default=True)
-    with_tombstones = _provider(CLOUD_ID, is_default=True, capabilities=frozenset({MemoryCapability.TOMBSTONES}))
-    choice = (OrganizationProviderChoice(), WorkspaceProviderChoice(), TYPES)
-
-    assert supported_switches(resolve_workspace_provider(_providers(plain), *choice)) == dict.fromkeys(
-        supported_switches(resolve_workspace_provider({}, *choice)), False
+def test_another_provider_takes_none_of_the_switches_that_tune_otaris_own_memory_whatever_it_declares() -> None:
+    every_capability = _provider(CLOUD_ID, is_default=True, capabilities=frozenset(MemoryCapability))
+    effective = resolve_workspace_provider(
+        _providers(every_capability), OrganizationProviderChoice(), WorkspaceProviderChoice(), TYPES
     )
-    switches = supported_switches(resolve_workspace_provider(_providers(with_tombstones), *choice))
-    assert switches["tombstone_days"] is True
-    assert {name for name, takes in switches.items() if takes} == {"tombstone_days"}
+
+    switches = supported_switches(effective)
+
+    assert set(switches) == {
+        "retention_days",
+        "recall_min_similarity",
+        "recall_rerank",
+        "recall_min_relevance",
+        "recall_rerank_skip_similarity",
+    }
+    assert not any(switches.values())
 
 
-def test_only_a_change_to_a_switch_the_provider_does_not_take_is_refused() -> None:
+def test_only_a_change_to_a_switch_the_provider_does_not_take_is_refused_and_tombstone_days_never_is() -> None:
     effective = resolve_workspace_provider(
         _providers(_provider(CLOUD_ID, is_default=True)), OrganizationProviderChoice(), WorkspaceProviderChoice(), TYPES
     )
@@ -252,29 +261,80 @@ def test_only_a_change_to_a_switch_the_provider_does_not_take_is_refused() -> No
 
     assert unsupported_changes(effective, before, dict(before)) == []
     assert unsupported_changes(effective, before, {**before, "recall_min_similarity": 0.7, "tombstone_days": 30}) == [
-        "tombstone_days",
-        "recall_min_similarity",
+        "recall_min_similarity"
     ]
 
 
-def test_a_providers_backend_gets_its_own_settings_with_defaults_and_the_switches_it_takes() -> None:
-    providers = _providers(
-        _provider(CLOUD_ID, is_default=True, capabilities=frozenset({MemoryCapability.TOMBSTONES}))
-    )
+def test_a_providers_backend_gets_its_own_settings_with_defaults() -> None:
+    providers = _providers(_provider(CLOUD_ID, is_default=True))
     workspace = WorkspaceProviderChoice(settings={str(CLOUD_ID): {"top_k": 12}, str(LOCAL_ID): {"top_k": 3}})
     effective = resolve_workspace_provider(providers, OrganizationProviderChoice(), workspace, TYPES)
 
-    settings = backend_settings(
-        effective, TYPES.get("fake"), workspace, {"tombstone_days": 30, "recall_min_similarity": 0.7}
-    )
-
-    assert settings == {"top_k": 12, "namespace": "", "tombstone_days": 30}
+    assert backend_settings(effective, TYPES.get("fake"), workspace) == {"top_k": 12, "namespace": ""}
 
 
 def test_otaris_own_memory_gets_no_backend_settings() -> None:
     effective = resolve_workspace_provider({}, OrganizationProviderChoice(), WorkspaceProviderChoice(), TYPES)
 
-    assert backend_settings(effective, None, WorkspaceProviderChoice(), {"tombstone_days": 30}) == {}
+    assert backend_settings(effective, None, WorkspaceProviderChoice()) == {}
+
+
+# -- Pins and moves ---------------------------------------------------------------------
+
+ORG_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
+WS_INHERITS = uuid.UUID("00000000-0000-0000-0000-0000000000b1")
+WS_PINNED = uuid.UUID("00000000-0000-0000-0000-0000000000b2")
+
+
+def test_a_pinned_workspace_keeps_its_provider_though_its_organization_lets_no_workspace_choose() -> None:
+    providers = _providers(_provider(CLOUD_ID, is_default=True))
+    pinned = WorkspaceProviderChoice(mode="builtin", pinned=True)
+
+    effective = resolve_workspace_provider(providers, OrganizationProviderChoice(), pinned, TYPES)
+
+    assert _summary(effective) == ("builtin", "workspace", None, None)
+    assert effective.workspace_choice_ignored is False
+
+
+def _levels(providers: dict[uuid.UUID, StoredProvider], organization: OrganizationProviderChoice) -> Levels:
+    return Levels(
+        providers=providers,
+        organizations={ORG_ID: organization},
+        workspaces=(
+            KnownWorkspace(WS_INHERITS, ORG_ID, WorkspaceProviderChoice()),
+            KnownWorkspace(WS_PINNED, ORG_ID, WorkspaceProviderChoice(mode="builtin", pinned=True)),
+        ),
+    )
+
+
+def test_a_new_deployment_default_moves_the_inheriting_workspaces_and_not_the_pinned_ones() -> None:
+    before = _levels(_providers(_provider(CLOUD_ID)), OrganizationProviderChoice())
+    after = _levels(_providers(_provider(CLOUD_ID, is_default=True)), OrganizationProviderChoice())
+
+    [move] = moves(before, after, TYPES)
+
+    assert move.workspace_id == WS_INHERITS
+    assert (move.before.kind, move.after.backend, move.changes_backend) == ("builtin", CLOUD_ID, True)
+    assert moved_organizations(before, after, [ORG_ID], TYPES) == {ORG_ID}
+
+
+def test_an_organization_that_chose_its_own_provider_is_not_moved_by_the_default() -> None:
+    organization = OrganizationProviderChoice(mode="builtin")
+    before = _levels(_providers(_provider(CLOUD_ID)), organization)
+    after = _levels(_providers(_provider(CLOUD_ID, is_default=True)), organization)
+
+    assert moves(before, after, TYPES) == []
+    assert moved_organizations(before, after, [ORG_ID], TYPES) == set()
+
+
+def test_a_change_that_stops_memory_without_moving_it_is_reported_as_a_stop() -> None:
+    providers = _providers(_provider(CLOUD_ID, is_default=True))
+    before = _levels(providers, OrganizationProviderChoice())
+    after = _levels(providers, OrganizationProviderChoice(allowed_localities=frozenset({"local"})))
+
+    [move] = moves(before, after, TYPES)
+
+    assert (move.changes_backend, move.after.unavailable) == (False, "locality_not_allowed")
 
 
 # -- Provider types ------------------------------------------------------------------
@@ -284,13 +344,6 @@ def test_otaris_own_memory_gets_no_backend_settings() -> None:
 def test_a_type_cannot_take_a_reserved_or_malformed_name(name: str) -> None:
     with pytest.raises(ValueError, match="cannot name"):
         MemoryProviderTypes([_type(name)])
-
-
-def test_a_type_cannot_declare_a_setting_named_for_a_switch_otari_owns() -> None:
-    clash = ProviderSettingField(name="tombstone_days", label="Days", kind="integer", default=1)
-
-    with pytest.raises(ValueError, match="which Otari owns"):
-        MemoryProviderTypes([_type(settings=(clash,))])
 
 
 def test_a_type_cannot_be_registered_twice() -> None:
@@ -322,7 +375,10 @@ def test_a_stored_setting_the_type_no_longer_accepts_falls_back_to_its_default()
     provider_type = TYPES.get("fake")
     assert provider_type is not None
 
-    assert provider_type.settings_with_defaults({"top_k": 999, "namespace": "team"}) == {"top_k": 5, "namespace": "team"}
+    assert provider_type.settings_with_defaults({"top_k": 999, "namespace": "team"}) == {
+        "top_k": 5,
+        "namespace": "team",
+    }
 
 
 # -- Building a backend --------------------------------------------------------------
@@ -386,6 +442,7 @@ def test_a_decrypted_key_is_never_in_a_configs_repr() -> None:
         (None, None),
     ],
 )
-def test_an_address_is_shown_without_anything_a_credential_could_ride_in(api_base: str | None, shown: str | None) -> None:
+def test_an_address_is_shown_without_anything_a_credential_could_ride_in(
+    api_base: str | None, shown: str | None
+) -> None:
     assert masked_api_base(api_base) == shown
-

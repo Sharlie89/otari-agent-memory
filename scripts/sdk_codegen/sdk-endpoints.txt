@@ -564,11 +564,13 @@ GET /api/v1/workspaces/{workspace_id}/memory/provider                        # d
 PUT /api/v1/workspaces/{workspace_id}/memory/provider                        # dashboard-only
 GET /api/v1/organizations/me/memory/provider                                 # dashboard-only
 PUT /api/v1/organizations/me/memory/provider                                 # dashboard-only
+POST /api/v1/organizations/me/memory/provider/impact                         # dashboard-only, a preview before confirming
 GET /api/v1/memory/providers                                                 # dashboard-only, operator
 POST /api/v1/memory/providers                                                # dashboard-only, operator
 PATCH /api/v1/memory/providers/{provider_id}                                 # dashboard-only, operator
 DELETE /api/v1/memory/providers/{provider_id}                                # dashboard-only, operator
 POST /api/v1/memory/providers/{provider_id}/test                             # dashboard-only, operator
+POST /api/v1/memory/providers/default/impact                                 # dashboard-only, operator, a preview
 # Which hosted providers, and which of their models, a workspace keeps: the same
 # administrator-side surface. An SDK caller sees its effect as a 403 or a model
 # missing from `/models`, never the row.

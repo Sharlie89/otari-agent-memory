@@ -4,7 +4,7 @@ Not fenced: the table holds one switch per organization, never content.
 """
 
 import uuid
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from typing import Never
 
 from sqlalchemy import func, select
@@ -71,6 +71,13 @@ class OrganizationSettingsRepository(BaseRepository[MemoryOrganizationSettings, 
         row.allowed_localities = sorted(allowed_localities) if allowed_localities is not None else None
         await self.db.flush()
         return row
+
+    async def all(self) -> Sequence[MemoryOrganizationSettings]:
+        """Every organization that has set anything about memory."""
+        result = await self.db.execute(
+            select(MemoryOrganizationSettings).order_by(MemoryOrganizationSettings.organization_id)
+        )
+        return result.scalars().all()
 
     async def count_choosing(self, provider_id: uuid.UUID) -> int:
         """How many organizations chose this stored provider."""

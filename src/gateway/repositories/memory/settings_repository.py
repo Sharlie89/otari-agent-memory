@@ -91,6 +91,7 @@ class SettingsRepository(BaseRepository[MemoryWorkspaceSettings, Never, Never]):
         mode: MemoryProviderMode,
         provider_id: uuid.UUID | None,
         provider_settings: dict[str, Any] | None,
+        pinned: bool = False,
     ) -> MemoryWorkspaceSettings:
         """Stage the workspace's provider choice, creating its row, memory off, the first time."""
         row = await self.of_workspace(workspace_id)
@@ -101,8 +102,30 @@ class SettingsRepository(BaseRepository[MemoryWorkspaceSettings, Never, Never]):
         row.provider_mode = mode
         row.provider_id = provider_id
         row.provider_settings = provider_settings
+        row.provider_pinned = pinned
         await self.db.flush()
         return row
+
+    async def pin_provider(
+        self, workspace_id: uuid.UUID, *, mode: MemoryProviderMode, provider_id: uuid.UUID | None
+    ) -> None:
+        """Keep a workspace that has set up memory on the provider it uses now, its settings kept."""
+        row = await self.of_workspace(workspace_id)
+        if row is None:
+            return
+        row.provider_mode = mode
+        row.provider_id = provider_id
+        row.provider_pinned = True
+        await self.db.flush()
+
+    async def of_organization(self, organization_id: uuid.UUID) -> Sequence[MemoryWorkspaceSettings]:
+        """Every workspace of the organization that has set up memory."""
+        result = await self.db.execute(
+            select(MemoryWorkspaceSettings)
+            .where(MemoryWorkspaceSettings.organization_id == organization_id)
+            .order_by(MemoryWorkspaceSettings.workspace_id)
+        )
+        return result.scalars().all()
 
     async def count_choosing(self, provider_id: uuid.UUID) -> int:
         """How many workspaces chose this stored provider."""

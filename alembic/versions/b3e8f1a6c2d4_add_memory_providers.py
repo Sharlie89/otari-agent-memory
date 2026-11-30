@@ -8,7 +8,9 @@
   external) and ``provider_id``, whether its workspaces may choose their own
   (``workspaces_choose_provider``), and the localities it allows.
 - ``memory_workspace_settings``: ``provider_mode`` and ``provider_id``, and each
-  provider's own settings as the workspace chose them (``provider_settings``).
+  provider's own settings as the workspace chose them (``provider_settings``), and
+  whether its choice was pinned when a change above it would have moved it
+  (``provider_pinned``).
 
 A provider a level chose is restricted from deletion rather than cascaded, so
 no level loses its provider without someone choosing another.
@@ -52,9 +54,7 @@ def upgrade() -> None:
         sa.Column("capabilities_checked_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
         sa.Column("updated_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
-        sa.CheckConstraint(
-            "routing_locality IN ('local', 'private', 'cloud')", name="check_memory_providers_locality"
-        ),
+        sa.CheckConstraint("routing_locality IN ('local', 'private', 'cloud')", name="check_memory_providers_locality"),
         sa.PrimaryKeyConstraint("id"),
         sa.UniqueConstraint("name"),
     )
@@ -89,6 +89,7 @@ def upgrade() -> None:
         batch.add_column(sa.Column("provider_mode", sa.String(length=16), server_default="inherit", nullable=False))
         batch.add_column(sa.Column("provider_id", sa.Uuid(), nullable=True))
         batch.add_column(sa.Column("provider_settings", sa.JSON(), nullable=True))
+        batch.add_column(sa.Column("provider_pinned", sa.Boolean(), server_default=sa.false(), nullable=False))
         batch.create_foreign_key(
             "memory_workspace_settings_provider_id_fkey",
             MEMORY_PROVIDERS,
@@ -107,6 +108,7 @@ def downgrade() -> None:
         batch.drop_constraint("check_memory_settings_provider_mode", type_="check")
         batch.drop_index("ix_memory_workspace_settings_provider_id")
         batch.drop_constraint("memory_workspace_settings_provider_id_fkey", type_="foreignkey")
+        batch.drop_column("provider_pinned")
         batch.drop_column("provider_settings")
         batch.drop_column("provider_id")
         batch.drop_column("provider_mode")

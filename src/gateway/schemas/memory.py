@@ -360,6 +360,8 @@ MemoryProviderUnavailableReason = Literal[
     "provider_removed", "provider_disabled", "locality_not_allowed", "type_not_installed", "credential_unreadable"
 ]
 PROVIDER_SETTINGS_MAX = 32
+# How a change that moves workspaces to another provider is applied, once its impact was shown.
+MemoryProviderMoves = Literal["all", "keep_existing"]
 
 
 class MemoryProviderSettingFieldPublic(BaseModel):
@@ -432,6 +434,12 @@ class MemoryProviderCreate(BaseModel):
     routing_locality: MemoryProviderLocality
     enabled: bool = True
     is_default: bool = Field(default=False, description="Make it what every inheriting organization uses.")
+    moves: MemoryProviderMoves | None = Field(
+        default=None,
+        description="Confirms a change that moves workspaces to another memory provider: all moves every one; "
+        "keep_existing moves only those holding no memory yet and pins the others to the provider they use now. "
+        "Required, after previewing the impact, whenever the change moves any; ignored otherwise.",
+    )
 
     @field_validator("name")
     @classmethod
@@ -454,6 +462,12 @@ class MemoryProviderUpdate(BaseModel):
     routing_locality: MemoryProviderLocality | None = None
     enabled: bool | None = None
     is_default: bool | None = None
+    moves: MemoryProviderMoves | None = Field(
+        default=None,
+        description="Confirms a change that moves workspaces to another memory provider: all moves every one; "
+        "keep_existing moves only those holding no memory yet and pins the others to the provider they use now. "
+        "Required, after previewing the impact, whenever the change moves any; ignored otherwise.",
+    )
 
 
 class MemoryProviderTestPublic(BaseModel):
@@ -519,12 +533,54 @@ class OrganizationMemoryProviderUpdate(BaseModel):
     provider_id: uuid.UUID | None = Field(default=None, description="Required with external, ignored otherwise.")
     workspaces_choose_provider: bool = False
     allowed_localities: list[MemoryProviderLocality] | None = Field(default=None, min_length=1, max_length=3)
+    moves: MemoryProviderMoves | None = Field(
+        default=None,
+        description="Confirms a change that moves workspaces to another memory provider: all moves every one; "
+        "keep_existing moves only those holding no memory yet and pins the others to the provider they use now. "
+        "Required, after previewing the impact, whenever the change moves any; ignored otherwise.",
+    )
 
     @model_validator(mode="after")
     def _external_names_one(self) -> Self:
         if self.mode == "external" and self.provider_id is None:
             raise ValueError("provider_id is required with external")
         return self
+
+
+class MemoryProviderDefaultImpactRequest(BaseModel):
+    """The deployment default a preview asks about: a connected provider, or null for Otari's own memory."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    provider_id: uuid.UUID | None
+
+
+class MemoryProviderMoveGroupPublic(BaseModel):
+    """Workspaces a change moves from one provider to another, or whose memory it stops."""
+
+    from_name: str
+    from_provider_id: uuid.UUID | None = Field(description="Null for Otari's own memory.")
+    to_name: str
+    to_provider_id: uuid.UUID | None = Field(description="Null for Otari's own memory.")
+    stops: bool = Field(description="The provider they would be on cannot serve, so their memory stops.")
+    workspaces: int
+    workspaces_with_memory: int
+
+
+class MemoryProviderImpactPublic(BaseModel):
+    """What a change to the deployment's default or an organization's provider does to the workspaces below it.
+
+    Counts the workspaces that set up memory. One that holds memory keeps it with the provider it was written to;
+    applying the change with keep_existing pins those where they are.
+    """
+
+    organizations: int = Field(description="Organizations whose provider, or some of whose workspaces', changes.")
+    organizations_with_memory: int = Field(description="Of those, the ones with a workspace that holds memory.")
+    workspaces: int = Field(description="Workspaces that would switch to another provider.")
+    workspaces_with_memory: int = Field(description="Of those, the ones that already hold memory.")
+    workspaces_stopping: int = Field(description="Workspaces whose memory would stop, on a provider that cannot serve.")
+    groups: list[MemoryProviderMoveGroupPublic]
+    requires_confirmation: bool = Field(description="Whether applying the change needs moves set.")
 
 
 class WorkspaceMemoryProviderPublic(BaseModel):
@@ -536,6 +592,10 @@ class WorkspaceMemoryProviderPublic(BaseModel):
     )
     provider_id: uuid.UUID | None
     may_choose: bool = Field(description="Whether its organization lets it choose a provider of its own.")
+    pinned: bool = Field(
+        description="Kept on its provider when a change above it would have moved it, whatever the organization "
+        "lets it choose; choosing again, inherit included, ends it."
+    )
     organization_provider: EffectiveMemoryProviderPublic = Field(description="What inherit uses.")
     options: list[MemoryProviderOptionPublic]
     effective: EffectiveMemoryProviderPublic

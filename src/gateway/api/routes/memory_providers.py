@@ -9,6 +9,10 @@ own gate:
   only its last four characters.
 - An organization's owners and admins choose the provider its workspaces use (``/organizations/me/memory/provider``).
 - A workspace's managers choose among what the organization allows, or inherit (``/workspaces/{id}/memory/provider``).
+
+A change to the deployment's default or to an organization's provider moves the workspaces below it, so each has an
+``impact`` preview that changes nothing, and the write itself is refused with 409 until it says how to apply it
+(``moves``): all of them, or only those holding no memory yet, the others pinned where they are.
 """
 
 import uuid
@@ -23,6 +27,8 @@ from gateway.api.deps import (
 )
 from gateway.schemas.memory import (
     MemoryProviderCreate,
+    MemoryProviderDefaultImpactRequest,
+    MemoryProviderImpactPublic,
     MemoryProviderPublic,
     MemoryProvidersPublic,
     MemoryProviderTestPublic,
@@ -47,9 +53,26 @@ async def list_memory_providers(service: MemoryProviderServiceDep) -> MemoryProv
 
 
 @provider_router.post(
+    "/default/impact",
+    responses={404: {"description": "No provider has this id."}},
+)
+async def preview_memory_provider_default(
+    service: MemoryProviderServiceDep, body: MemoryProviderDefaultImpactRequest
+) -> MemoryProviderImpactPublic:
+    """What making a provider the deployment's default, or Otari's own memory where null, would do. Changes nothing.
+
+    Counts the organizations and workspaces that would switch provider, and how many already hold memory.
+    """
+    return await service.default_impact(body.provider_id)
+
+
+@provider_router.post(
     "",
     status_code=status.HTTP_201_CREATED,
-    responses={409: {"description": "The name is taken."}, 422: {"description": "The provider could not work."}},
+    responses={
+        409: {"description": "The name is taken, or making it the default moves workspaces and moves is unset."},
+        422: {"description": "The provider could not work."},
+    },
 )
 async def create_memory_provider(service: MemoryProviderServiceDep, body: MemoryProviderCreate) -> MemoryProviderPublic:
     """Connect a memory provider, and ask it what it can do.
@@ -59,7 +82,13 @@ async def create_memory_provider(service: MemoryProviderServiceDep, body: Memory
     return await service.create_provider(body)
 
 
-@provider_router.patch("/{provider_id}", responses={404: {"description": "No provider has this id."}})
+@provider_router.patch(
+    "/{provider_id}",
+    responses={
+        404: {"description": "No provider has this id."},
+        409: {"description": "The default changes, which moves workspaces, and moves is unset."},
+    },
+)
 async def update_memory_provider(
     service: MemoryProviderServiceDep, provider_id: uuid.UUID, body: MemoryProviderUpdate
 ) -> MemoryProviderPublic:
@@ -103,7 +132,21 @@ async def get_organization_memory_provider(
     return await service.organization_provider(current_identity)
 
 
-@organization_provider_router.put("", responses={422: {"description": "The organization cannot use it."}})
+@organization_provider_router.post("/impact", responses={422: {"description": "The organization cannot use it."}})
+async def preview_organization_memory_provider(
+    service: MemoryProviderServiceDep, current_identity: CurrentIdentity, body: OrganizationMemoryProviderUpdate
+) -> MemoryProviderImpactPublic:
+    """What a change to the organization's memory provider would do to its workspaces. Changes nothing."""
+    return await service.organization_impact(current_identity, body)
+
+
+@organization_provider_router.put(
+    "",
+    responses={
+        409: {"description": "The change moves workspaces and moves is unset."},
+        422: {"description": "The organization cannot use it."},
+    },
+)
 async def set_organization_memory_provider(
     service: MemoryProviderServiceDep, current_identity: CurrentIdentity, body: OrganizationMemoryProviderUpdate
 ) -> OrganizationMemoryProviderPublic:

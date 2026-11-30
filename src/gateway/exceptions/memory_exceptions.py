@@ -247,3 +247,17 @@ class MemorySwitchesUnsupportedError(TenancyValidationError):
     def __init__(self, provider: str, switches: list[str]) -> None:
         super().__init__(SWITCHES_UNSUPPORTED.format(provider=provider, switches=", ".join(switches)))
         self.switches = switches
+
+
+MOVES_UNCONFIRMED = (
+    "This change moves {workspaces} workspace(s) to another memory provider, {with_memory} of them holding memory. "
+    "Preview its impact, then apply it with moves set to all, or to keep_existing to pin those holding memory "
+    "where they are."
+)
+
+
+class MemoryProviderMovesUnconfirmedError(TenancyConflictError):
+    """A change that moves workspaces to another memory provider, sent without saying how to apply it."""
+
+    def __init__(self, workspaces: int, with_memory: int) -> None:
+        super().__init__(MOVES_UNCONFIRMED.format(workspaces=workspaces, with_memory=with_memory))

@@ -19,22 +19,25 @@ from gateway.exceptions.memory_exceptions import (
     InvalidMemoryProviderError,
     MemoryProviderChoiceLockedError,
     MemoryProviderInUseError,
+    MemoryProviderMovesUnconfirmedError,
     MemoryProviderNotFoundError,
     MemorySwitchesUnsupportedError,
 )
 from gateway.exceptions.shared_exceptions import SecretBoxUnavailableTenancyError
 from gateway.log_config import logger
-from gateway.models.memory import MemoryOrganizationSettings, MemoryProvider, MemoryWorkspaceSettings
+from gateway.models.memory import MemoryProvider
 from gateway.models.tenancy import User
 from gateway.ports.memory_backend_port import MemoryBackend, MemoryBackendError, MemoryCapability
 from gateway.repositories.memory import MemoryRepositories
 from gateway.schemas.memory import (
     EffectiveMemoryProviderPublic,
     MemoryProviderCreate,
+    MemoryProviderImpactPublic,
+    MemoryProviderMoves,
     MemoryProviderOptionPublic,
     MemoryProviderPublic,
-    MemoryProvidersPublic,
     MemoryProviderSettingFieldPublic,
+    MemoryProvidersPublic,
     MemoryProviderTestPublic,
     MemoryProviderTypePublic,
     MemoryProviderUpdate,
@@ -43,11 +46,16 @@ from gateway.schemas.memory import (
     WorkspaceMemoryProviderPublic,
     WorkspaceMemoryProviderUpdate,
 )
+from gateway.services.memory._provider_impact import (
+    Impact,
+    ProviderMoves,
+    organization_choice,
+    workspace_choice,
+)
 from gateway.services.memory._provider_resolution import (
     BUILTIN_CAPABILITIES,
     BUILTIN_NAME,
     EffectiveMemoryProvider,
-    OrganizationProviderChoice,
     StoredProvider,
     WorkspaceProviderChoice,
     backend_settings,
@@ -153,42 +161,6 @@ def _capabilities(values: Sequence[str] | None) -> frozenset[MemoryCapability]:
 
 def _sorted_capabilities(capabilities: frozenset[MemoryCapability]) -> list[MemoryCapability]:
     return sorted(capabilities, key=lambda capability: capability.value)
-
-
-def _organization_choice(row: MemoryOrganizationSettings | None) -> OrganizationProviderChoice:
-    if row is None:
-        return OrganizationProviderChoice()
-    return OrganizationProviderChoice(
-        mode=row.provider_mode,
-        provider_id=row.provider_id,
-        workspaces_choose=row.workspaces_choose_provider,
-        allowed_localities=frozenset(row.allowed_localities) if row.allowed_localities is not None else None,
-    )
-
-
-def _workspace_choice(row: MemoryWorkspaceSettings | None) -> WorkspaceProviderChoice:
-    if row is None:
-        return WorkspaceProviderChoice()
-    settings = row.provider_settings if isinstance(row.provider_settings, dict) else {}
-    return WorkspaceProviderChoice(
-        mode=row.provider_mode,
-        provider_id=row.provider_id,
-        settings={key: value for key, value in settings.items() if isinstance(value, dict)},
-    )
-
-
-def _switch_values(row: MemoryWorkspaceSettings | None) -> dict[str, object]:
-    """The provider-dependent switches a workspace stored; empty while it never set any."""
-    if row is None:
-        return {}
-    return {
-        "tombstone_days": row.tombstone_days,
-        "retention_days": row.retention_days,
-        "recall_min_similarity": row.recall_min_similarity,
-        "recall_rerank": row.recall_rerank,
-        "recall_min_relevance": row.recall_min_relevance,
-        "recall_rerank_skip_similarity": row.recall_rerank_skip_similarity,
-    }
 
 
 def masked_api_base(api_base: str | None) -> str | None:
@@ -299,6 +271,7 @@ class MemoryProviderService:
         self._types = types
         self._managers = managers
         self._now = now
+        self._moves = ProviderMoves(repos, types)
 
     # -- What the request path calls ------------------------------------------
 
@@ -306,13 +279,11 @@ class MemoryProviderService:
         """The provider the workspace's memory runs on, its key decrypted, and the settings its backend gets."""
         async with self._uow:
             providers = await self._providers()
-            organization = (
-                await self._repos.organizations.of_organization(organization_id) if organization_id else None
-            )
+            organization = await self._repos.organizations.of_organization(organization_id) if organization_id else None
             row = await self._repos.settings.of_workspace(workspace_id)
             stored: MemoryProvider | None = None
-            organization_choice, workspace_choice = _organization_choice(organization), _workspace_choice(row)
-            effective = resolve_workspace_provider(providers, organization_choice, workspace_choice, self._types)
+            choice = workspace_choice(row)
+            effective = resolve_workspace_provider(providers, organization_choice(organization), choice, self._types)
             if effective.kind == "external" and effective.available and effective.provider_id is not None:
                 stored = await self._repos.providers.get(effective.provider_id)
         if effective.kind == "builtin" or not effective.available or stored is None:
@@ -331,7 +302,7 @@ class MemoryProviderService:
             routing_locality=stored.routing_locality,
             capabilities=effective.capabilities,
         )
-        settings = backend_settings(effective, self._types.get(stored.type), workspace_choice, _switch_values(row))
+        settings = backend_settings(effective, self._types.get(stored.type), choice)
         return SelectedMemoryProvider(effective, config, settings)
 
     async def check_switches(
@@ -350,7 +321,7 @@ class MemoryProviderService:
         organization = await self._repos.organizations.of_organization(organization_id)
         row = await self._repos.settings.of_workspace(workspace_id)
         effective = resolve_workspace_provider(
-            providers, _organization_choice(organization), _workspace_choice(row), self._types
+            providers, organization_choice(organization), workspace_choice(row), self._types
         )
         refused = unsupported_changes(effective, before, after)
         if refused:
@@ -371,6 +342,7 @@ class MemoryProviderService:
         Raises:
             InvalidMemoryProviderError: the type is not installed, or the address, key or default is wrong.
             MemoryProviderConflictError: the name is taken.
+            MemoryProviderMovesUnconfirmedError: making it the default moves workspaces and ``moves`` is unset.
             SecretBoxUnavailableTenancyError: no usable ``OTARI_SECRET_KEY``.
         """
         provider_type = self._type_or_fail(body.type)
@@ -405,6 +377,7 @@ class MemoryProviderService:
                 capabilities_checked_at=checked_at,
             )
             if body.is_default:
+                await self._confirm_default(row.id, body.moves)
                 await self._repos.providers.clear_default_but(row.id)
                 row.is_default = True
                 row = await self._repos.providers.save(row)
@@ -421,6 +394,7 @@ class MemoryProviderService:
             MemoryProviderNotFoundError: no provider has this id.
             InvalidMemoryProviderError: the address, key or default is wrong.
             MemoryProviderConflictError: the name is taken.
+            MemoryProviderMovesUnconfirmedError: the default changes, which moves workspaces, and ``moves`` is unset.
             SecretBoxUnavailableTenancyError: no usable ``OTARI_SECRET_KEY``.
         """
         async with self._uow:
@@ -447,6 +421,9 @@ class MemoryProviderService:
             )
         async with self._uow:
             row = await self._get(provider_id)
+            if is_default != row.is_default:
+                # Making it the default moves every inheriting level to it; ending it, back to Otari's own memory.
+                await self._confirm_default(row.id if is_default else None, patch.moves)
             if patch.name is not None:
                 row.name = patch.name.strip() or row.name
             row.api_base = api_base
@@ -466,6 +443,17 @@ class MemoryProviderService:
             public = await self._public(row)
         logger.info("Memory provider %s was changed", row.id)
         return public
+
+    async def default_impact(self, provider_id: uuid.UUID | None) -> MemoryProviderImpactPublic:
+        """What making ``provider_id`` the default, or Otari's own memory where None, would do. Changes nothing.
+
+        Raises:
+            MemoryProviderNotFoundError: no provider has this id.
+        """
+        async with self._uow:
+            if provider_id is not None:
+                await self._get(provider_id)
+            return (await self._default_impact(provider_id)).public()
 
     async def delete_provider(self, provider_id: uuid.UUID) -> None:
         """Remove a provider and its key, once no level chose it and it is not the default.
@@ -510,7 +498,8 @@ class MemoryProviderService:
                     message="The gateway refuses to reach this address.",
                 )
         capabilities, checked_at, failure = await self._probe(
-            provider_type, self._config(row, api_base=row.api_base, api_key=self._decrypt_or_none(row.encrypted_api_key))
+            provider_type,
+            self._config(row, api_base=row.api_base, api_key=self._decrypt_or_none(row.encrypted_api_key)),
         )
         if failure is not None:
             return MemoryProviderTestPublic(
@@ -538,13 +527,15 @@ class MemoryProviderService:
 
         Raises:
             InvalidMemoryProviderError: the provider is not one the organization can use.
+            MemoryProviderMovesUnconfirmedError: the change moves workspaces and ``moves`` is unset.
         """
         organization_id = await self._managers_or_fail().require_organization_manager(user)
         allowed = sorted(set(change.allowed_localities)) if change.allowed_localities is not None else None
         async with self._uow:
-            if change.mode == "external" and change.provider_id is not None:
-                providers = await self._providers()
-                self._require_choosable(providers, change.provider_id, frozenset(allowed) if allowed else None)
+            impact = await self._organization_impact(organization_id, change)
+            self._require_confirmed(impact, change.moves)
+            if change.moves == "keep_existing":
+                await self._moves.keep_existing(impact)
             await self._repos.organizations.put_provider(
                 organization_id,
                 mode=change.mode,
@@ -555,6 +546,18 @@ class MemoryProviderService:
             public = await self._organization_public(organization_id)
         logger.info("Organization %s chose memory provider mode %s", organization_id, change.mode)
         return public
+
+    async def organization_impact(
+        self, user: User, change: OrganizationMemoryProviderUpdate
+    ) -> MemoryProviderImpactPublic:
+        """What choosing ``change`` would do to the organization's workspaces. Changes nothing.
+
+        Raises:
+            InvalidMemoryProviderError: the provider is not one the organization can use.
+        """
+        organization_id = await self._managers_or_fail().require_organization_manager(user)
+        async with self._uow:
+            return (await self._organization_impact(organization_id, change)).public()
 
     # -- What a workspace's managers call ---------------------------------------
 
@@ -576,15 +579,19 @@ class MemoryProviderService:
         organization_id = await self._managers_or_fail().require_manager(user, workspace_id)
         async with self._uow:
             providers = await self._providers()
-            organization = _organization_choice(await self._repos.organizations.of_organization(organization_id))
-            if change.mode != "inherit" and not organization.workspaces_choose:
-                raise MemoryProviderChoiceLockedError
-            provider_id = change.provider_id if change.mode == "external" else None
-            if provider_id is not None:
-                self._require_choosable(providers, provider_id, organization.allowed_localities)
+            organization = organization_choice(await self._repos.organizations.of_organization(organization_id))
             row = await self._repos.settings.of_workspace(workspace_id)
-            current = _workspace_choice(row)
-            after = WorkspaceProviderChoice(mode=change.mode, provider_id=provider_id, settings=current.settings)
+            current = workspace_choice(row)
+            provider_id = change.provider_id if change.mode == "external" else None
+            # Sending a pinned choice back as it is, with new settings say, keeps the pin.
+            keeps_pin = current.pinned and change.mode == current.mode and provider_id == current.provider_id
+            if change.mode != "inherit" and not organization.workspaces_choose and not keeps_pin:
+                raise MemoryProviderChoiceLockedError
+            if provider_id is not None and not keeps_pin:
+                self._require_choosable(providers, provider_id, organization.allowed_localities)
+            after = WorkspaceProviderChoice(
+                mode=change.mode, provider_id=provider_id, settings=current.settings, pinned=keeps_pin
+            )
             effective = resolve_workspace_provider(providers, organization, after, self._types)
             stored_settings = {key: dict(value) for key, value in current.settings.items()}
             if change.settings:
@@ -604,12 +611,58 @@ class MemoryProviderService:
                 mode=change.mode,
                 provider_id=provider_id,
                 provider_settings=stored_settings or None,
+                pinned=keeps_pin,
             )
             public = await self._workspace_public(organization_id, workspace_id)
         logger.info("Workspace %s chose memory provider mode %s", workspace_id, change.mode)
         return public
 
     # -- Helpers ------------------------------------------------------------------
+
+    async def _default_impact(self, provider_id: uuid.UUID | None) -> Impact:
+        """What making ``provider_id`` the deployment's default, None for Otari's own memory, does to every level."""
+        providers = await self._providers()
+        before, rows = await self._moves.levels(providers)
+        after = dataclasses.replace(
+            before,
+            providers={
+                key: dataclasses.replace(provider, is_default=key == provider_id) for key, provider in providers.items()
+            },
+        )
+        organization_ids = set(before.organizations) | {known.organization_id for known in before.workspaces}
+        return await self._moves.measure(before, after, rows, organization_ids)
+
+    async def _confirm_default(self, provider_id: uuid.UUID | None, moves_choice: MemoryProviderMoves | None) -> None:
+        """Refuse a default change that moves workspaces unless ``moves_choice`` says how, then apply that."""
+        impact = await self._default_impact(provider_id)
+        self._require_confirmed(impact, moves_choice)
+        if moves_choice == "keep_existing":
+            pinned = await self._moves.keep_existing(impact)
+            logger.info("A memory default change pinned %s workspaces to the provider they use", pinned)
+
+    async def _organization_impact(
+        self, organization_id: uuid.UUID, change: OrganizationMemoryProviderUpdate
+    ) -> Impact:
+        providers = await self._providers()
+        allowed = frozenset(change.allowed_localities) if change.allowed_localities is not None else None
+        if change.mode == "external" and change.provider_id is not None:
+            self._require_choosable(providers, change.provider_id, allowed)
+        before, rows = await self._moves.levels(providers, organization_id)
+        current = before.organization(organization_id)
+        chosen = dataclasses.replace(
+            current,
+            mode=change.mode,
+            provider_id=change.provider_id if change.mode == "external" else None,
+            workspaces_choose=change.workspaces_choose_provider,
+            allowed_localities=allowed,
+        )
+        after = dataclasses.replace(before, organizations={**before.organizations, organization_id: chosen})
+        return await self._moves.measure(before, after, rows, [organization_id])
+
+    @staticmethod
+    def _require_confirmed(impact: Impact, moves_choice: MemoryProviderMoves | None) -> None:
+        if impact.needs_confirmation and moves_choice is None:
+            raise MemoryProviderMovesUnconfirmedError(len(impact.switching), len(impact.holding))
 
     def _managers_or_fail(self) -> WorkspaceManagerChecks:
         if self._managers is None:
@@ -658,7 +711,7 @@ class MemoryProviderService:
     async def _organization_public(self, organization_id: uuid.UUID) -> OrganizationMemoryProviderPublic:
         providers = await self._providers()
         row = await self._repos.organizations.of_organization(organization_id)
-        choice = _organization_choice(row)
+        choice = organization_choice(row)
         default = deployment_default(providers)
         return OrganizationMemoryProviderPublic(
             organization_id=organization_id,
@@ -677,21 +730,24 @@ class MemoryProviderService:
         self, organization_id: uuid.UUID, workspace_id: uuid.UUID
     ) -> WorkspaceMemoryProviderPublic:
         providers = await self._providers()
-        organization = _organization_choice(await self._repos.organizations.of_organization(organization_id))
+        organization = organization_choice(await self._repos.organizations.of_organization(organization_id))
         row = await self._repos.settings.of_workspace(workspace_id)
-        choice = _workspace_choice(row)
+        choice = workspace_choice(row)
         effective = resolve_workspace_provider(providers, organization, choice, self._types)
         provider_type = self._types.get(effective.type) if effective.type is not None else None
-        settings = backend_settings(effective, provider_type, choice, {})
+        settings = backend_settings(effective, provider_type, choice)
         return WorkspaceMemoryProviderPublic(
             workspace_id=workspace_id,
             mode=choice.mode,
             provider_id=choice.provider_id,
             may_choose=organization.workspaces_choose,
-            organization_provider=_effective_public(resolve_organization_provider(providers, organization, self._types)),
+            pinned=choice.pinned,
+            organization_provider=_effective_public(
+                resolve_organization_provider(providers, organization, self._types)
+            ),
             options=self._options(providers, organization.allowed_localities),
             effective=_effective_public(effective),
-            settings={key: value for key, value in settings.items() if value is not None},
+            settings=settings,
             settings_fields=(
                 [_field_public(setting) for setting in provider_type.settings]
                 if provider_type is not None and effective.kind == "external"
@@ -751,9 +807,7 @@ class MemoryProviderService:
             logger.warning("Memory provider %s did not answer its connection test in time", config.provider_id)
             return provider_type.default_capabilities, None, "The provider did not answer in time."
         except MemoryBackendError as exc:
-            logger.warning(
-                "Memory provider %s failed its connection test: %s", config.provider_id, type(exc).__name__
-            )
+            logger.warning("Memory provider %s failed its connection test: %s", config.provider_id, type(exc).__name__)
             return provider_type.default_capabilities, None, "The provider refused the connection test."
         return frozenset(capabilities), self._now(), None
 

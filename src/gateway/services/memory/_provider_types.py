@@ -25,18 +25,16 @@ _SETTING_NAME = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 SETTING_STRING_MAX_LENGTH = 512
 SETTINGS_MAX_FIELDS = 32
 
-# The workspace switches only some providers take: each needs the capability named, or, where None, Otari's own
-# memory, whose ranking and retention they tune. Every other switch is Otari's, whatever the provider. A provider
-# declaring the capability gets the switch's value in ``MemoryContext.settings`` under the switch's name, so no
-# provider type declares a setting of that name.
-BACKEND_SWITCHES: Final[Mapping[str, MemoryCapability | None]] = {
-    "tombstone_days": MemoryCapability.TOMBSTONES,
-    "retention_days": None,
-    "recall_min_similarity": None,
-    "recall_rerank": None,
-    "recall_min_relevance": None,
-    "recall_rerank_skip_similarity": None,
-}
+# The workspace switches only Otari's own memory takes: they tune its ranking and its retention, which another
+# provider does for itself. Every other switch is Otari's whatever the provider, ``tombstone_days`` included, since
+# Otari keeps the tombstones of what a workspace forgot for every provider.
+BUILTIN_ONLY_SWITCHES: Final = (
+    "retention_days",
+    "recall_min_similarity",
+    "recall_rerank",
+    "recall_min_relevance",
+    "recall_rerank_skip_similarity",
+)
 
 
 @dataclass(frozen=True)
@@ -152,8 +150,7 @@ class MemoryProviderTypes:
         """Make a provider type buildable.
 
         Raises:
-            ValueError: the name is malformed, reserved or taken, or a setting is malformed or names a switch
-                Otari owns.
+            ValueError: the name is malformed, reserved or taken, or a setting is malformed.
         """
         name = provider_type.type
         if not _TYPE_NAME.match(name) or name in RESERVED_TYPE_NAMES:
@@ -166,8 +163,6 @@ class MemoryProviderTypes:
         for setting in provider_type.settings:
             if not _SETTING_NAME.match(setting.name) or setting.name in seen:
                 raise ValueError(f"memory provider type {name!r} declares a malformed or repeated setting")
-            if setting.name in BACKEND_SWITCHES:
-                raise ValueError(f"memory provider type {name!r} declares {setting.name!r}, which Otari owns")
             setting.check(setting.default)
             seen.add(setting.name)
         self._types[name] = provider_type

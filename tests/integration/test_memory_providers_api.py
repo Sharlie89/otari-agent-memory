@@ -21,7 +21,7 @@ from sqlmodel import col
 from gateway.api.deps import build_memory_provider_service
 from gateway.core.config import API_ROOT
 from gateway.core.unit_of_work import create_unit_of_work
-from gateway.models.memory import MemoryProvider
+from gateway.models.memory import MemoryProvider, MemoryWorkspaceSettings
 from gateway.models.tenancy import DashboardSession, Organization, OrganizationMember, User, Workspace
 from gateway.ports.memory_backend_port import MemoryBackendError, MemoryCapability
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, hash_session_token
@@ -33,7 +33,9 @@ from gateway.services.memory import (
     SelectedMemoryProvider,
 )
 
+from .test_memory_mcp import DEPLOY, _call, _consolidate, _key
 from .test_memory_mcp import memory_client as memory_client  # noqa: F401 - the fixture, used by name
+from .test_memory_tool_loop import _switches
 
 PROVIDERS = f"{API_ROOT}/memory/providers"
 ORGANIZATION = f"{API_ROOT}/organizations/me/memory/provider"
@@ -104,7 +106,8 @@ def _workspace_url(workspace_id: uuid.UUID) -> str:
 
 
 def _choose_for_organization(client: TestClient, headers: dict[str, str], **body: Any) -> dict[str, Any]:
-    response = client.put(ORGANIZATION, json=body, headers=headers)
+    """Choose for the organization, confirming that every workspace it moves goes along unless told otherwise."""
+    response = client.put(ORGANIZATION, json={"moves": "all", **body}, headers=headers)
     assert response.status_code == 200, response.text
     chosen: dict[str, Any] = response.json()
     return chosen
@@ -340,7 +343,9 @@ def test_a_workspace_chooses_only_where_its_organization_lets_it(
 
     _choose_for_organization(client, master_key_header, mode="builtin", workspaces_choose_provider=True)
     chosen = client.put(
-        url, json={"mode": "external", "provider_id": created["id"], "settings": {"top_k": 9}}, headers=master_key_header
+        url,
+        json={"mode": "external", "provider_id": created["id"], "settings": {"top_k": 9}},
+        headers=master_key_header,
     )
     assert chosen.status_code == 200, chosen.text
     body = chosen.json()
@@ -371,21 +376,119 @@ def test_a_workspace_setting_the_provider_does_not_declare_is_refused(
     assert created["is_default"] is True
 
 
-def test_a_switch_the_workspaces_provider_does_not_take_cannot_be_changed(
+def test_a_switch_the_workspaces_provider_does_not_take_cannot_be_changed_and_tombstone_days_always_can(
     client: TestClient, master_key_header: dict[str, str], db_session_factory: Callable[[], Session]
 ) -> None:
     workspace_id, _ = _workspace(db_session_factory)
     switches = f"{API_ROOT}/workspaces/{workspace_id}/memory"
     base = {"enabled": True, "workspace_scope_enabled": True, "write_policy": "auto"}
     assert client.put(switches, json=base, headers=master_key_header).status_code == 200
-    _create(client, master_key_header, is_default=True)
+    _create(client, master_key_header, is_default=True, moves="all")
 
-    as_read = client.put(switches, json={**base, "tombstone_days": 90}, headers=master_key_header)
-    changed = client.put(switches, json={**base, "tombstone_days": 30, "recall_min_similarity": 0.8}, headers=master_key_header)
+    as_read = client.put(switches, json={**base, "recall_min_similarity": 0.65}, headers=master_key_header)
+    tombstones = client.put(switches, json={**base, "tombstone_days": 30}, headers=master_key_header)
+    changed = client.put(switches, json={**base, "recall_min_similarity": 0.8}, headers=master_key_header)
 
     assert as_read.status_code == 200, as_read.text
+    assert tombstones.status_code == 200 and tombstones.json()["tombstone_days"] == 30
     assert changed.status_code == 422
-    assert "tombstone_days, recall_min_similarity" in changed.text
+    assert "recall_min_similarity" in changed.text
+    supported = client.get(_workspace_url(workspace_id), headers=master_key_header).json()["supported_switches"]
+    assert "tombstone_days" not in supported
+
+
+# -- Moving workspaces takes a confirmation --------------------------------------------
+
+
+def _second_workspace(db_session_factory: Callable[[], Session], organization_id: uuid.UUID) -> uuid.UUID:
+    """Another workspace of the organization that set up memory and holds none."""
+    with db_session_factory() as session:
+        workspace = Workspace(name=f"Second {uuid.uuid4().hex[:6]}", organization_id=organization_id)
+        session.add(workspace)
+        session.flush()
+        session.add(MemoryWorkspaceSettings(workspace_id=workspace.id, organization_id=organization_id, enabled=True))
+        session.commit()
+        return workspace.id
+
+
+def _holding_memory(
+    client: TestClient, master_key_header: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    """The default workspace, with memory on and one entry in Otari's own store."""
+    headers = _key(client, master_key_header, db_session_factory)
+    _switches(client, db_session_factory, master_key_header, write_policy="auto")
+    proposed = _call(client, headers, "memory_propose", text=DEPLOY, kind="procedure")
+    assert proposed["isError"] is False, proposed
+    assert _consolidate(client) == 1
+
+
+def test_a_new_default_shows_its_impact_and_is_refused_until_confirmed(
+    client: TestClient, master_key_header: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    workspace_id, organization_id = _workspace(db_session_factory)
+    _holding_memory(client, master_key_header, db_session_factory)
+    second = _second_workspace(db_session_factory, organization_id)
+    created = _create(client, master_key_header)
+
+    impact = client.post(f"{PROVIDERS}/default/impact", json={"provider_id": created["id"]}, headers=master_key_header)
+    assert impact.status_code == 200, impact.text
+    body = impact.json()
+    assert (body["workspaces"], body["workspaces_with_memory"], body["organizations"]) == (2, 1, 1)
+    assert (body["organizations_with_memory"], body["requires_confirmation"]) == (1, True)
+    [group] = body["groups"]
+    assert (group["from_name"], group["to_name"], group["workspaces"]) == ("Otari", "cloud-memory", 2)
+
+    refused = client.patch(f"{PROVIDERS}/{created['id']}", json={"is_default": True}, headers=master_key_header)
+    assert refused.status_code == 409 and "2 workspace(s)" in refused.text
+    assert client.get(PROVIDERS, headers=master_key_header).json()["data"][0]["is_default"] is False
+
+    kept = client.patch(
+        f"{PROVIDERS}/{created['id']}", json={"is_default": True, "moves": "keep_existing"}, headers=master_key_header
+    )
+    assert kept.status_code == 200, kept.text
+    holder = client.get(_workspace_url(workspace_id), headers=master_key_header).json()
+    assert (holder["pinned"], holder["mode"], holder["effective"]["kind"]) == (True, "builtin", "builtin")
+    moved = client.get(_workspace_url(second), headers=master_key_header).json()
+    assert (moved["pinned"], moved["effective"]["name"]) == (False, "cloud-memory")
+
+
+def test_an_organizations_new_provider_moves_its_workspaces_only_once_confirmed(
+    client: TestClient, master_key_header: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    workspace_id, organization_id = _workspace(db_session_factory)
+    _holding_memory(client, master_key_header, db_session_factory)
+    created = _create(client, master_key_header)
+    change = {"mode": "external", "provider_id": created["id"]}
+
+    impact = client.post(f"{ORGANIZATION}/impact", json=change, headers=master_key_header).json()
+    refused = client.put(ORGANIZATION, json=change, headers=master_key_header)
+    assert (impact["workspaces"], impact["workspaces_with_memory"]) == (1, 1)
+    assert refused.status_code == 409
+
+    applied = client.put(ORGANIZATION, json={**change, "moves": "all"}, headers=master_key_header)
+    assert applied.status_code == 200, applied.text
+    workspace = client.get(_workspace_url(workspace_id), headers=master_key_header).json()
+    assert (workspace["pinned"], workspace["effective"]["name"]) == (False, "cloud-memory")
+    assert organization_id == uuid.UUID(applied.json()["organization_id"])
+
+
+def test_a_pinned_workspace_keeps_its_choice_when_saving_settings_and_inheriting_ends_the_pin(
+    client: TestClient, master_key_header: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    workspace_id, _ = _workspace(db_session_factory)
+    _holding_memory(client, master_key_header, db_session_factory)
+    created = _create(client, master_key_header)
+    _choose_for_organization(
+        client, master_key_header, mode="external", provider_id=created["id"], moves="keep_existing"
+    )
+    url = _workspace_url(workspace_id)
+
+    resent = client.put(url, json={"mode": "builtin"}, headers=master_key_header)
+    assert resent.status_code == 200 and resent.json()["pinned"] is True
+
+    inherited = client.put(url, json={"mode": "inherit"}, headers=master_key_header).json()
+    assert (inherited["pinned"], inherited["effective"]["name"]) == (False, "cloud-memory")
+    assert client.put(url, json={"mode": "builtin"}, headers=master_key_header).status_code == 403
 
 
 # -- What the request path is handed ----------------------------------------------------
@@ -397,7 +500,9 @@ def test_selecting_a_workspaces_provider_hands_over_its_decrypted_key_and_settin
     workspace_id, organization_id = _workspace(db_session_factory)
     _answers["cloud-memory"] = frozenset({MemoryCapability.TOMBSTONES})
     created = _create(client, master_key_header, is_default=True)
-    client.put(_workspace_url(workspace_id), json={"mode": "inherit", "settings": {"top_k": 7}}, headers=master_key_header)
+    client.put(
+        _workspace_url(workspace_id), json={"mode": "inherit", "settings": {"top_k": 7}}, headers=master_key_header
+    )
     client.put(
         f"{API_ROOT}/workspaces/{workspace_id}/memory",
         json={"enabled": True, "workspace_scope_enabled": True, "write_policy": "auto", "tombstone_days": 30},
@@ -412,7 +517,7 @@ def test_selecting_a_workspaces_provider_hands_over_its_decrypted_key_and_settin
         "fake",
         created["id"],
     )
-    assert dict(selected.settings) == {"top_k": 7, "tombstone_days": 30}
+    assert dict(selected.settings) == {"top_k": 7}
 
     client.patch(f"{PROVIDERS}/{created['id']}", json={"enabled": False}, headers=master_key_header)
     switched_off = _select(client, organization_id, workspace_id)

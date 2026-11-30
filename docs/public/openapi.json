@@ -16732,6 +16732,22 @@
             "title": "Is Default",
             "type": "boolean"
           },
+          "moves": {
+            "anyOf": [
+              {
+                "enum": [
+                  "all",
+                  "keep_existing"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Confirms a change that moves workspaces to another memory provider: all moves every one; keep_existing moves only those holding no memory yet and pins the others to the provider they use now. Required, after previewing the impact, whenever the change moves any; ignored otherwise.",
+            "title": "Moves"
+          },
           "name": {
             "maxLength": 64,
             "minLength": 1,
@@ -16760,6 +16776,145 @@
           "routing_locality"
         ],
         "title": "MemoryProviderCreate",
+        "type": "object"
+      },
+      "MemoryProviderDefaultImpactRequest": {
+        "additionalProperties": false,
+        "description": "The deployment default a preview asks about: a connected provider, or null for Otari's own memory.",
+        "properties": {
+          "provider_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Id"
+          }
+        },
+        "required": [
+          "provider_id"
+        ],
+        "title": "MemoryProviderDefaultImpactRequest",
+        "type": "object"
+      },
+      "MemoryProviderImpactPublic": {
+        "description": "What a change to the deployment's default or an organization's provider does to the workspaces below it.\n\nCounts the workspaces that set up memory. One that holds memory keeps it with the provider it was written to;\napplying the change with keep_existing pins those where they are.",
+        "properties": {
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/MemoryProviderMoveGroupPublic"
+            },
+            "title": "Groups",
+            "type": "array"
+          },
+          "organizations": {
+            "description": "Organizations whose provider, or some of whose workspaces', changes.",
+            "title": "Organizations",
+            "type": "integer"
+          },
+          "organizations_with_memory": {
+            "description": "Of those, the ones with a workspace that holds memory.",
+            "title": "Organizations With Memory",
+            "type": "integer"
+          },
+          "requires_confirmation": {
+            "description": "Whether applying the change needs moves set.",
+            "title": "Requires Confirmation",
+            "type": "boolean"
+          },
+          "workspaces": {
+            "description": "Workspaces that would switch to another provider.",
+            "title": "Workspaces",
+            "type": "integer"
+          },
+          "workspaces_stopping": {
+            "description": "Workspaces whose memory would stop, on a provider that cannot serve.",
+            "title": "Workspaces Stopping",
+            "type": "integer"
+          },
+          "workspaces_with_memory": {
+            "description": "Of those, the ones that already hold memory.",
+            "title": "Workspaces With Memory",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "organizations",
+          "organizations_with_memory",
+          "workspaces",
+          "workspaces_with_memory",
+          "workspaces_stopping",
+          "groups",
+          "requires_confirmation"
+        ],
+        "title": "MemoryProviderImpactPublic",
+        "type": "object"
+      },
+      "MemoryProviderMoveGroupPublic": {
+        "description": "Workspaces a change moves from one provider to another, or whose memory it stops.",
+        "properties": {
+          "from_name": {
+            "title": "From Name",
+            "type": "string"
+          },
+          "from_provider_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null for Otari's own memory.",
+            "title": "From Provider Id"
+          },
+          "stops": {
+            "description": "The provider they would be on cannot serve, so their memory stops.",
+            "title": "Stops",
+            "type": "boolean"
+          },
+          "to_name": {
+            "title": "To Name",
+            "type": "string"
+          },
+          "to_provider_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null for Otari's own memory.",
+            "title": "To Provider Id"
+          },
+          "workspaces": {
+            "title": "Workspaces",
+            "type": "integer"
+          },
+          "workspaces_with_memory": {
+            "title": "Workspaces With Memory",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "from_name",
+          "from_provider_id",
+          "to_name",
+          "to_provider_id",
+          "stops",
+          "workspaces",
+          "workspaces_with_memory"
+        ],
+        "title": "MemoryProviderMoveGroupPublic",
         "type": "object"
       },
       "MemoryProviderOptionPublic": {
@@ -17196,6 +17351,22 @@
               }
             ],
             "title": "Is Default"
+          },
+          "moves": {
+            "anyOf": [
+              {
+                "enum": [
+                  "all",
+                  "keep_existing"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Confirms a change that moves workspaces to another memory provider: all moves every one; keep_existing moves only those holding no memory yet and pins the others to the provider they use now. Required, after previewing the impact, whenever the change moves any; ignored otherwise.",
+            "title": "Moves"
           },
           "name": {
             "anyOf": [
@@ -21443,6 +21614,22 @@
             ],
             "title": "Mode",
             "type": "string"
+          },
+          "moves": {
+            "anyOf": [
+              {
+                "enum": [
+                  "all",
+                  "keep_existing"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Confirms a change that moves workspaces to another memory provider: all moves every one; keep_existing moves only those holding no memory yet and pins the others to the provider they use now. Required, after previewing the impact, whenever the change moves any; ignored otherwise.",
+            "title": "Moves"
           },
           "provider_id": {
             "anyOf": [
@@ -35672,6 +35859,11 @@
             "$ref": "#/components/schemas/EffectiveMemoryProviderPublic",
             "description": "What inherit uses."
           },
+          "pinned": {
+            "description": "Kept on its provider when a change above it would have moved it, whatever the organization lets it choose; choosing again, inherit included, ends it.",
+            "title": "Pinned",
+            "type": "boolean"
+          },
           "provider_id": {
             "anyOf": [
               {
@@ -35731,6 +35923,7 @@
           "mode",
           "provider_id",
           "may_choose",
+          "pinned",
           "organization_provider",
           "options",
           "effective",
@@ -47321,7 +47514,7 @@
             "description": "Successful Response"
           },
           "409": {
-            "description": "The name is taken."
+            "description": "The name is taken, or making it the default moves workspaces and moves is unset."
           },
           "422": {
             "description": "The provider could not work."
@@ -47336,6 +47529,59 @@
           }
         ],
         "summary": "Create Memory Provider",
+        "tags": [
+          "memory-providers"
+        ]
+      }
+    },
+    "/api/v1/memory/providers/default/impact": {
+      "post": {
+        "description": "What making a provider the deployment's default, or Otari's own memory where null, would do. Changes nothing.\n\nCounts the organizations and workspaces that would switch provider, and how many already hold memory.",
+        "operationId": "memory-providers-preview_memory_provider_default",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MemoryProviderDefaultImpactRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryProviderImpactPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "No provider has this id."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Preview Memory Provider Default",
         "tags": [
           "memory-providers"
         ]
@@ -47429,6 +47675,9 @@
           },
           "404": {
             "description": "No provider has this id."
+          },
+          "409": {
+            "description": "The default changes, which moves workspaces, and moves is unset."
           },
           "422": {
             "content": {
@@ -51408,6 +51657,9 @@
             },
             "description": "Successful Response"
           },
+          "409": {
+            "description": "The change moves workspaces and moves is unset."
+          },
           "422": {
             "description": "The organization cannot use it."
           }
@@ -51421,6 +51673,49 @@
           }
         ],
         "summary": "Set Organization Memory Provider",
+        "tags": [
+          "memory"
+        ]
+      }
+    },
+    "/api/v1/organizations/me/memory/provider/impact": {
+      "post": {
+        "description": "What a change to the organization's memory provider would do to its workspaces. Changes nothing.",
+        "operationId": "memory-preview_organization_memory_provider",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OrganizationMemoryProviderUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryProviderImpactPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "The organization cannot use it."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Preview Organization Memory Provider",
         "tags": [
           "memory"
         ]

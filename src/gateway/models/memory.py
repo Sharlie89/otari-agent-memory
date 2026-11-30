@@ -466,6 +466,9 @@ class MemoryWorkspaceSettings(Base):
     )
     # Each stored provider's own settings as the workspace chose them, by provider id; None is none chosen.
     provider_settings: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    # Kept on its provider when a change above it would have moved it: the choice holds whether or not the
+    # organization lets workspaces choose, until the workspace's managers choose again.
+    provider_pinned: Mapped[bool] = mapped_column(default=False, server_default=false())
     updated_at: Mapped[datetime] = mapped_column(
         UtcDateTime(), default=lambda: datetime.now(UTC), server_default=func.now(), onupdate=lambda: datetime.now(UTC)
     )
