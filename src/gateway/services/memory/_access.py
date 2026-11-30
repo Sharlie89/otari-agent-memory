@@ -246,6 +246,8 @@ class MemoryAccess:
             scope="workspace",
             external=held.trust == "external",
             observed_at=held.observed_at,
+            # Two admins approving one proposal at once reach the backend as one write.
+            idempotency_key=str(uuid.uuid5(_APPROVAL_KEYS, str(proposal_id))),
         )
         await _answered(backend.add(ctx, write))
         await self._service.settle_held(user, workspace_id, proposal_id, lift=matched)
@@ -330,6 +332,10 @@ def _refusal(exc: MemoryBackendError) -> TenancyError:
 def _require(backend: MemoryBackend, capability: MemoryCapability) -> None:
     if capability not in backend.capabilities:
         raise MemoryNotSupportedError(capability.value)
+
+
+# The namespace an approval's idempotency key is made in, from the held proposal's id.
+_APPROVAL_KEYS = uuid.UUID("6f1c2b0e-8a4d-5e3f-9b7a-2c4d6e8f0a1b")
 
 
 def _is_otari(backend: MemoryBackend) -> bool:

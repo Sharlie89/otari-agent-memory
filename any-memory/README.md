@@ -19,7 +19,14 @@ ctx = Context(workspace_id="w1", member_id="m1")
 
 async with AnyMemory.create("otari-protocol", api_base="https://memory.example.com", api_key="...") as memory:
     await memory.add(
-        ctx, Write(text="We deploy on Thursdays.", kind="fact", scope="workspace", external=False, observed_at=datetime.now(UTC))
+        ctx,
+        Write(
+            text="We deploy on Thursdays.",
+            kind="fact",
+            scope="workspace",
+            external=False,
+            observed_at=datetime.now(UTC),
+        ),
     )
     items = await memory.search(ctx, "when do we deploy", limit=5)
     await memory.forget(ctx, items[0].id)

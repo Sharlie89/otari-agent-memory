@@ -4,6 +4,7 @@ import json
 import uuid
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from types import SimpleNamespace
 from typing import Any, cast
@@ -479,8 +480,27 @@ async def test_approving_a_held_write_hands_it_to_the_backend_as_its_author_wrot
         scope="workspace",
         external=True,
         observed_at=datetime(2026, 11, 26, tzinfo=UTC),
+        idempotency_key=write.idempotency_key,
     )
     assert service.calls[-1] == ("settle_held", {"lift": []})
+
+
+async def test_two_approvals_of_one_held_write_name_it_with_one_idempotency_key() -> None:
+    backend, service = _Backend(), _Service()
+    service.held_proposal = _held("policy")
+    _, access = _wired(backend, service)
+    other_service = _Service()
+    other_service.held_proposal = replace(_held("policy"), id=uuid.uuid4())
+    _, other_access = _wired(backend, other_service)
+
+    await access.approve(ADMIN, CALLER.workspace_id, HELD)
+    await access.approve(ADMIN, CALLER.workspace_id, HELD)
+    await other_access.approve(ADMIN, CALLER.workspace_id, other_service.held_proposal.id)
+
+    first, again, other = (write.idempotency_key for _, _, (write,) in backend.calls)
+    assert first is not None and first == again, "the same proposal is the same write"
+    assert other != first, "another proposal is another write"
+    assert uuid.UUID(first).version == 5 and first != str(HELD)
 
 
 async def test_an_approved_write_that_was_forgotten_waits_again_unless_it_was_held_for_that() -> None:

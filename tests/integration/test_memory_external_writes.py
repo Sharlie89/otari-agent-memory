@@ -5,7 +5,7 @@ import sys
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -273,9 +273,23 @@ async def test_the_external_backend_over_the_wire_gets_writes_only_after_otari_c
         assert held["state"] == "held" and own["state"] == "accepted"
         assert [stored["text"] for stored in server.items.values()] == ["I prefer tabs"]
 
+        keys_before = set(server.keys)
         await access.approve(ADMIN, tenants.workspace, uuid.UUID(held["proposal_id"]))
         [kept] = [stored for stored in server.items.values() if stored["text"] == DEPLOY]
         assert kept["member_id"] == str(tenants.alice.member_id) and kept["scope"] == "workspace"
+        # A second admin's approval racing the first reaches the provider under the same key: one write.
+        [approval_key] = set(server.keys) - keys_before
+        racing = MemoryWrite(
+            text=DEPLOY,
+            kind="fact",
+            scope="workspace",
+            external=False,
+            observed_at=datetime.now(UTC),
+            idempotency_key=approval_key,
+        )
+        context = MemoryContext(None, tenants.workspace, tenants.bob.member_id, can_write=True)
+        assert (await backend.add(context, racing)).id == kept["id"]
+        assert [stored["text"] for stored in server.items.values()].count(DEPLOY) == 1
 
         assert await access.forget(tenants.alice, kept["id"]) == 1
         assert kept["id"] not in server.items

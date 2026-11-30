@@ -276,3 +276,25 @@ async def test_item_ids_need_not_be_uuids() -> None:
     }
     assert (await backend.get(CTX, "7")).item.id == "7"
     assert await backend.forget(CTX, "7") == 1
+
+
+@pytest.mark.asyncio
+async def test_a_write_named_by_an_idempotency_key_is_kept_once_however_often_it_is_sent() -> None:
+    server = ReferenceProvider()
+    backend = _backend(server)
+    key = str(uuid.uuid4())
+    named = MemoryWrite(
+        text="deploys on thursdays",
+        kind="fact",
+        scope="workspace",
+        external=False,
+        observed_at=datetime.now(UTC),
+        idempotency_key=key,
+    )
+
+    first = await backend.add(CTX, named)
+    second = await backend.add(CTX, named)
+    fresh = await backend.add(CTX, _write())
+
+    assert first == second and len(server.items) == 2
+    assert key in server.keys and fresh.id != first.id
