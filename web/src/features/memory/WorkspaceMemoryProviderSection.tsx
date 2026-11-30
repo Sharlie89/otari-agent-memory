@@ -172,7 +172,20 @@ export function WorkspaceMemoryProviderSection({
           }}
         >
           {checked.map(({ field, result }) =>
-            field.kind === "boolean" ? (
+            field.choices.length > 0 ? (
+              <Select
+                key={field.name}
+                label={field.label}
+                value={String(draft[field.name] ?? "")}
+                onChange={(next) => setDraft({ ...draft, [field.name]: next })}
+                options={field.choices.map((choice) => ({
+                  value: choice,
+                  label: choice,
+                }))}
+                description={field.description || undefined}
+                isDisabled={isLocked}
+              />
+            ) : field.kind === "boolean" ? (
               <SettingRow
                 key={field.name}
                 label={field.label}

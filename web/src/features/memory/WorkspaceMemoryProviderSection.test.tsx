@@ -116,6 +116,7 @@ describe("WorkspaceMemoryProviderSection", () => {
             description: "",
             minimum: 1,
             maximum: 50,
+            choices: [],
           },
           {
             name: "namespace",
@@ -125,6 +126,7 @@ describe("WorkspaceMemoryProviderSection", () => {
             description: "",
             minimum: null,
             maximum: null,
+            choices: [],
           },
         ],
         supported_switches: NO_SWITCHES,
@@ -191,6 +193,43 @@ describe("WorkspaceMemoryProviderSection", () => {
 
     await waitFor(() =>
       expect(sent).toEqual([{ mode: "inherit", provider_id: null }]),
+    )
+  })
+
+  it("offers a setting that takes only some values as a choice among them", async () => {
+    const sent = renderSection(
+      workspaceMemoryProvider({
+        effective: ON_CLOUD,
+        settings: { search_method: "hybrid" },
+        settings_fields: [
+          {
+            name: "search_method",
+            label: "Search method",
+            kind: "string",
+            default: "hybrid",
+            description: "",
+            minimum: null,
+            maximum: null,
+            choices: ["keyword", "vector", "hybrid"],
+          },
+        ],
+      }),
+    )
+    const user = userEvent.setup()
+
+    await pickOption(user, "Search method", "vector")
+    await user.click(
+      screen.getByRole("button", { name: "Save provider settings" }),
+    )
+
+    await waitFor(() =>
+      expect(sent).toEqual([
+        {
+          mode: "inherit",
+          provider_id: null,
+          settings: { search_method: "vector" },
+        },
+      ]),
     )
   })
 })

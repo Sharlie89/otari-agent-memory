@@ -13890,7 +13890,7 @@ export interface components {
              * Unavailable Reason
              * @description Why memory is off while this provider is selected. Nothing moves to another provider.
              */
-            unavailable_reason: ("provider_removed" | "provider_disabled" | "locality_not_allowed" | "type_not_installed" | "credential_unreadable") | null;
+            unavailable_reason: ("provider_removed" | "provider_disabled" | "locality_not_allowed" | "type_not_installed" | "credential_unreadable" | "not_allowed") | null;
             /**
              * Workspace Choice Ignored
              * @description The workspace chose its own provider, and its organization no longer lets it.
@@ -17921,6 +17921,11 @@ export interface components {
          * @description One setting a workspace may choose for a provider type, handed to its backend as it is.
          */
         MemoryProviderSettingFieldPublic: {
+            /**
+             * Choices
+             * @description For a string setting, the only values it takes; empty takes any text.
+             */
+            choices: string[];
             /** Default */
             default: string | number | boolean;
             /** Description */

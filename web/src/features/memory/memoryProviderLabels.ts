@@ -44,6 +44,7 @@ export const UNAVAILABLE_TEXT: Record<MemoryProviderUnavailableReason, string> =
     type_not_installed:
       "this deployment can no longer reach a provider of its type",
     credential_unreadable: "its stored key cannot be read",
+    not_allowed: "this organization does not let its workspaces choose it",
   }
 
 export const INHERIT = "inherit"
