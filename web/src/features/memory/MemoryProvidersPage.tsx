@@ -1,7 +1,7 @@
 import { useState } from "react"
-import { FiActivity, FiEdit2, FiTrash2 } from "react-icons/fi"
+import { FiActivity, FiEdit2, FiStar, FiTrash2 } from "react-icons/fi"
 
-import type { MemoryProvider } from "@/client"
+import type { MemoryProvider, MemoryProviderImpact } from "@/client"
 import { Button } from "@/design-system/actions/Button"
 import { RowAction, RowActionRow } from "@/design-system/actions/RowAction"
 import { DataTable, type DataTableColumn } from "@/design-system/data/DataTable"
@@ -18,6 +18,7 @@ import { ApiError } from "@/shared/api/client"
 import { useDeploymentAdminAccess } from "@/shared/api/deployment"
 import {
   useDeleteMemoryProvider,
+  useMemoryProviderDefaultImpact,
   useMemoryProviders,
   useTestMemoryProvider,
   useUpdateMemoryProvider,
@@ -25,6 +26,7 @@ import {
 
 import { MemoryProviderForm } from "./MemoryProviderForm"
 import { MemoryProviderLocality } from "./MemoryProviderLocality"
+import { MemoryProviderMoveDialog } from "./MemoryProviderMoveDialog"
 import { CAPABILITY_LABEL } from "./memoryProviderLabels"
 
 // Memory providers: other companies' memory services this deployment connects,
@@ -61,6 +63,28 @@ export function MemoryProvidersPage() {
   const update = useUpdateMemoryProvider()
   const remove = useDeleteMemoryProvider()
   const test = useTestMemoryProvider()
+  const preview = useMemoryProviderDefaultImpact()
+  // A default change waiting for its confirmation: the provider, whether it
+  // becomes the default or stops being it, and what that would move.
+  const [defaultChange, setDefaultChange] = useState<{
+    row: MemoryProvider
+    makeDefault: boolean
+    impact: MemoryProviderImpact
+  }>()
+
+  // Every inheriting level moves with the default, so it is previewed first
+  // and applied at once only where it moves nothing.
+  const changeDefault = (row: MemoryProvider, makeDefault: boolean) => {
+    preview.mutate(makeDefault ? row.id : null, {
+      onSuccess: (impact) => {
+        if (impact.requires_confirmation) {
+          setDefaultChange({ row, makeDefault, impact })
+        } else {
+          update.mutate({ id: row.id, body: { is_default: makeDefault } })
+        }
+      },
+    })
+  }
 
   const [isAdding, setIsAdding] = useState(false)
   const [addOpenCount, setAddOpenCount] = useState(0)
@@ -184,6 +208,16 @@ export function MemoryProvidersPage() {
             onPress={() => test.mutate(row.id)}
           />
           <RowAction
+            icon={FiStar}
+            label={row.is_default ? "Stop being the default…" : "Make default…"}
+            ariaLabel={
+              row.is_default
+                ? `Stop using ${row.name} as the default`
+                : `Make ${row.name} the default`
+            }
+            onPress={() => changeDefault(row, !row.is_default)}
+          />
+          <RowAction
             icon={FiEdit2}
             label="Edit…"
             ariaLabel={`Edit ${row.name}`}
@@ -229,7 +263,40 @@ export function MemoryProvidersPage() {
             : (tested.message ?? "The provider did not answer.")}
         </InfoBanner>
       ) : null}
-      <ErrorBanner error={providers.error ?? update.error ?? test.error} />
+      <ErrorBanner
+        error={
+          defaultChange
+            ? null
+            : (providers.error ?? update.error ?? test.error ?? preview.error)
+        }
+      />
+      {defaultChange ? (
+        <MemoryProviderMoveDialog
+          key={`${defaultChange.row.id}-${defaultChange.makeDefault}`}
+          impact={defaultChange.impact}
+          heading={
+            defaultChange.makeDefault
+              ? `Make ${defaultChange.row.name} the default?`
+              : `Go back to Otari memory as the default?`
+          }
+          isOpen
+          isPending={update.isPending}
+          error={update.error}
+          onCancel={() => {
+            setDefaultChange(undefined)
+            update.reset()
+          }}
+          onConfirm={(moves) =>
+            update.mutate(
+              {
+                id: defaultChange.row.id,
+                body: { is_default: defaultChange.makeDefault, moves },
+              },
+              { onSuccess: () => setDefaultChange(undefined) },
+            )
+          }
+        />
+      ) : null}
       {canConnect ? (
         <MemoryProviderForm
           key={addOpenCount}

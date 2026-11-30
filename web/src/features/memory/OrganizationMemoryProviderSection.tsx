@@ -1,4 +1,7 @@
+import { useState } from "react"
+
 import type {
+  MemoryProviderImpact,
   MemoryProviderLocality,
   OrganizationMemoryProvider,
   UpdateOrganizationMemoryProviderRequest,
@@ -11,9 +14,11 @@ import { SettingRow } from "@/design-system/layout/SettingRow"
 import { SettingsGroup } from "@/design-system/layout/SettingsGroup"
 import {
   useOrganizationMemoryProvider,
+  useOrganizationMemoryProviderImpact,
   useSetOrganizationMemoryProvider,
 } from "@/shared/api/memoryProviders"
 
+import { MemoryProviderMoveDialog } from "./MemoryProviderMoveDialog"
 import { MemoryProviderSummary } from "./MemoryProviderSummary"
 import {
   choiceValue,
@@ -44,21 +49,41 @@ function request(
  * may pick its own, and where a provider may keep memory to serve them.
  *
  * Beside the organization's memory switch, for its owners and admins. Every
- * control applies as it is changed, as the switch does. Inheriting names what
- * the deployment's default is today, so nobody has to look it up; a provider
- * the organization's localities leave out stays listed and cannot be chosen.
+ * control applies as it is changed, as the switch does, unless the change
+ * would move workspaces to another provider: then its impact is shown first,
+ * and the change waits for a confirmation that says which workspaces move.
+ * Inheriting names what the deployment's default is today, so nobody has to
+ * look it up; a provider the organization's localities leave out stays listed
+ * and cannot be chosen.
  */
 export function OrganizationMemoryProviderSection() {
   const provider = useOrganizationMemoryProvider(true)
   const save = useSetOrganizationMemoryProvider()
+  const preview = useOrganizationMemoryProviderImpact()
+  // The change waiting for its confirmation, and what it would move.
+  const [pending, setPending] = useState<{
+    body: UpdateOrganizationMemoryProviderRequest
+    impact: MemoryProviderImpact
+  }>()
 
   if (!provider.data) {
     return provider.error ? <ErrorBanner error={provider.error} /> : null
   }
   const current = provider.data
-  const isLocked = save.isPending
-  const change = (patch: Partial<UpdateOrganizationMemoryProviderRequest>) =>
-    save.mutate({ ...request(current), ...patch })
+  const isLocked = save.isPending || preview.isPending
+  const change = (patch: Partial<UpdateOrganizationMemoryProviderRequest>) => {
+    const body = { ...request(current), ...patch }
+    preview.mutate(body, {
+      onSuccess: (impact) => {
+        if (impact.requires_confirmation) setPending({ body, impact })
+        else save.mutate(body)
+      },
+    })
+  }
+  const cancel = () => {
+    setPending(undefined)
+    save.reset()
+  }
   const allowed = current.allowed_localities ?? LOCALITIES
   const toggleLocality = (locality: MemoryProviderLocality, on: boolean) => {
     const next = LOCALITIES.filter((each) =>
@@ -135,7 +160,24 @@ export function OrganizationMemoryProviderSection() {
           </fieldset>
         }
       />
-      <ErrorBanner error={save.error} />
+      <ErrorBanner error={pending ? null : (save.error ?? preview.error)} />
+      {pending ? (
+        <MemoryProviderMoveDialog
+          key={JSON.stringify(pending.body)}
+          impact={pending.impact}
+          heading="Change this organization's memory provider?"
+          isOpen
+          isPending={save.isPending}
+          error={save.error}
+          onCancel={cancel}
+          onConfirm={(moves) =>
+            save.mutate(
+              { ...pending.body, moves },
+              { onSuccess: () => setPending(undefined) },
+            )
+          }
+        />
+      ) : null}
     </SettingsGroup>
   )
 }

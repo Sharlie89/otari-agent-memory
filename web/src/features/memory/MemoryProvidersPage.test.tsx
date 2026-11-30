@@ -3,12 +3,20 @@ import { screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
-import type { MemoryProvider, MemoryProviderType } from "@/client"
+import type {
+  MemoryProvider,
+  MemoryProviderImpact,
+  MemoryProviderType,
+} from "@/client"
 import { MemoryProvidersPage } from "@/features/memory/MemoryProvidersPage"
 import { API_ROOT } from "@/shared/api/client"
 import { DeploymentProvider } from "@/shared/hooks/useDeployment"
 import { bootstrap } from "@/tests/fixtures"
-import { memoryProvider, memoryProviderType } from "@/tests/memoryProviders"
+import {
+  memoryProvider,
+  memoryProviderImpact,
+  memoryProviderType,
+} from "@/tests/memoryProviders"
 import { renderWithRouter } from "@/tests/router"
 import { pressRowAction } from "@/tests/rowMenu"
 import { pickOption } from "@/tests/select"
@@ -32,6 +40,7 @@ function mockApi(
     rows?: MemoryProvider[]
     types?: MemoryProviderType[]
     testAnswer?: unknown
+    impact?: MemoryProviderImpact
   } = {},
 ) {
   const granted = opts.granted ?? true
@@ -49,6 +58,9 @@ function mockApi(
       return jsonResponse({ granted })
     }
     if (url.includes(`${API_ROOT}/memory/providers`)) {
+      if (url.endsWith("/default/impact")) {
+        return jsonResponse(opts.impact ?? memoryProviderImpact())
+      }
       if (url.endsWith("/test")) {
         return jsonResponse(
           opts.testAnswer ?? { ok: true, capabilities: [], message: null },
@@ -83,7 +95,9 @@ function renderPage() {
 const writes = (requests: Request[]) =>
   requests.filter(
     (request) =>
-      request.url.includes("/memory/providers") && request.method !== "GET",
+      request.url.includes("/memory/providers") &&
+      request.method !== "GET" &&
+      !request.url.endsWith("/impact"),
   )
 
 afterEach(() => {
@@ -233,11 +247,8 @@ describe("MemoryProvidersPage", () => {
       "placeholder",
       "Leave blank to keep ••••9876",
     )
-    await user.click(
-      within(dialog).getByRole("checkbox", {
-        name: "Make it the default for every organization that inherits",
-      }),
-    )
+    await user.clear(within(dialog).getByLabelText("Name"))
+    await user.type(within(dialog).getByLabelText("Name"), "Team memory")
     await user.click(within(dialog).getByRole("button", { name: "Save" }))
 
     await waitFor(() =>
@@ -246,12 +257,78 @@ describe("MemoryProvidersPage", () => {
           url: `${API_ROOT}/memory/providers/prov-cloud`,
           method: "PATCH",
           body: {
-            name: "Cloud memory",
+            name: "Team memory",
             routing_locality: "cloud",
-            is_default: true,
           },
         },
       ]),
     )
+  })
+
+  it("makes a provider the default only once the move it causes is confirmed", async () => {
+    const requests = mockApi()
+    await renderPage()
+    const user = userEvent.setup()
+    await screen.findByRole("grid", { name: "Memory providers" })
+
+    await pressRowAction(user, "Make Cloud memory the default")
+
+    const dialog = await screen.findByRole("alertdialog", {
+      name: "Make Cloud memory the default?",
+    })
+    expect(
+      within(dialog).getByText(/3 workspaces in 1 organization would switch/),
+    ).toBeInTheDocument()
+    expect(writes(requests)).toEqual([])
+    await user.click(
+      within(dialog).getByRole("radio", { name: /Every workspace/ }),
+    )
+    await user.click(
+      within(dialog).getByRole("button", { name: "Apply the change" }),
+    )
+
+    await waitFor(() =>
+      expect(writes(requests)).toEqual([
+        {
+          url: `${API_ROOT}/memory/providers/prov-cloud`,
+          method: "PATCH",
+          body: { is_default: true, moves: "all" },
+        },
+      ]),
+    )
+    expect(
+      requests.find((request) => request.url.endsWith("/default/impact"))?.body,
+    ).toEqual({ provider_id: "prov-cloud" })
+  })
+
+  it("changes the default at once where it moves nothing", async () => {
+    const requests = mockApi({
+      rows: [memoryProvider({ is_default: true })],
+      impact: memoryProviderImpact({
+        organizations: 0,
+        workspaces: 0,
+        workspaces_with_memory: 0,
+        groups: [],
+        requires_confirmation: false,
+      }),
+    })
+    await renderPage()
+    const user = userEvent.setup()
+    await screen.findByRole("grid", { name: "Memory providers" })
+
+    await pressRowAction(user, "Stop using Cloud memory as the default")
+
+    await waitFor(() =>
+      expect(writes(requests)).toEqual([
+        {
+          url: `${API_ROOT}/memory/providers/prov-cloud`,
+          method: "PATCH",
+          body: { is_default: false },
+        },
+      ]),
+    )
+    expect(
+      requests.find((request) => request.url.endsWith("/default/impact"))?.body,
+    ).toEqual({ provider_id: null })
   })
 })

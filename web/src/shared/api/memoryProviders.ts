@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import type {
   CreateMemoryProviderRequest,
   MemoryProvider,
+  MemoryProviderImpact,
   MemoryProviders,
   MemoryProviderTest,
   OrganizationMemoryProvider,
@@ -99,6 +100,18 @@ export function useDeleteMemoryProvider() {
   })
 }
 
+// What making a provider the deployment's default, or Otari's own memory
+// (null), would move. A preview: it changes nothing, so it invalidates nothing.
+export function useMemoryProviderDefaultImpact() {
+  return useMutation({
+    mutationFn: (providerId: string | null) =>
+      apiFetch<MemoryProviderImpact>("/memory/providers/default/impact", {
+        method: "POST",
+        body: JSON.stringify({ provider_id: providerId }),
+      }),
+  })
+}
+
 // A connection test stores what the provider declares, which changes the
 // switches every workspace on it takes.
 export function useTestMemoryProvider() {
@@ -137,6 +150,17 @@ export function useSetOrganizationMemoryProvider() {
       void queryClient.invalidateQueries({ queryKey: [MEMORY_PROVIDERS] })
       void queryClient.invalidateQueries({ queryKey: [WORKSPACES] })
     },
+  })
+}
+
+// What a change to the organization's provider would move. A preview.
+export function useOrganizationMemoryProviderImpact() {
+  return useMutation({
+    mutationFn: (body: UpdateOrganizationMemoryProviderRequest) =>
+      apiFetch<MemoryProviderImpact>(
+        "/organizations/me/memory/provider/impact",
+        { method: "POST", body: JSON.stringify(body) },
+      ),
   })
 }
 

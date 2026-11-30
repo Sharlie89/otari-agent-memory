@@ -770,6 +770,13 @@ export type MemoryProviderSettingField =
 export type CreateMemoryProviderRequest = Schemas["MemoryProviderCreate"]
 export type UpdateMemoryProviderRequest = Schemas["MemoryProviderUpdate"]
 export type MemoryProviderTest = Schemas["MemoryProviderTestPublic"]
+// What a change to the deployment's default or an organization's provider
+// moves, previewed before it is confirmed with `moves`.
+export type MemoryProviderImpact = Schemas["MemoryProviderImpactPublic"]
+export type MemoryProviderMoveGroup = Schemas["MemoryProviderMoveGroupPublic"]
+export type MemoryProviderMoves = NonNullable<
+  UpdateOrganizationMemoryProviderRequest["moves"]
+>
 export type EffectiveMemoryProvider = Schemas["EffectiveMemoryProviderPublic"]
 export type MemoryProviderOption = Schemas["MemoryProviderOptionPublic"]
 export type MemoryProviderLocality = NonNullable<

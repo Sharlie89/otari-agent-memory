@@ -3,11 +3,12 @@ import { render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
-import type { OrganizationMemoryProvider } from "@/client"
+import type { MemoryProviderImpact, OrganizationMemoryProvider } from "@/client"
 import { OrganizationMemoryProviderSection } from "@/features/memory/OrganizationMemoryProviderSection"
 import { API_ROOT } from "@/shared/api/client"
 import {
   effectiveProvider,
+  memoryProviderImpact,
   organizationMemoryProvider,
   providerOption,
 } from "@/tests/memoryProviders"
@@ -15,11 +16,30 @@ import { pickOption, selectTrigger } from "@/tests/select"
 
 const URL = `${API_ROOT}/organizations/me/memory/provider`
 
-function mockApi(served: OrganizationMemoryProvider): unknown[] {
+// Nothing moves unless a test says so, so a change applies at once.
+const MOVES_NOTHING = memoryProviderImpact({
+  organizations: 0,
+  organizations_with_memory: 0,
+  workspaces: 0,
+  workspaces_with_memory: 0,
+  groups: [],
+  requires_confirmation: false,
+})
+
+function mockApi(
+  served: OrganizationMemoryProvider,
+  impact: MemoryProviderImpact = MOVES_NOTHING,
+): unknown[] {
   const sent: unknown[] = []
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-    expect(String(input)).toBe(URL)
     const body = init?.body ? JSON.parse(String(init.body)) : undefined
+    if (String(input) === `${URL}/impact`) {
+      return new Response(JSON.stringify(impact), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    }
+    expect(String(input)).toBe(URL)
     if (body !== undefined) sent.push(body)
     return new Response(JSON.stringify({ ...served, ...body }), {
       status: 200,
@@ -29,8 +49,11 @@ function mockApi(served: OrganizationMemoryProvider): unknown[] {
   return sent
 }
 
-async function renderSection(served: OrganizationMemoryProvider) {
-  const sent = mockApi(served)
+async function renderSection(
+  served: OrganizationMemoryProvider,
+  impact?: MemoryProviderImpact,
+) {
+  const sent = mockApi(served, impact)
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
@@ -48,6 +71,59 @@ afterEach(() => {
 })
 
 describe("OrganizationMemoryProviderSection", () => {
+  it("shows what a new provider moves and applies it only once confirmed, keeping the workspaces that hold memory", async () => {
+    const sent = await renderSection(
+      organizationMemoryProvider(),
+      memoryProviderImpact(),
+    )
+    const user = userEvent.setup()
+
+    await pickOption(user, "Memory provider", "Cloud memory")
+
+    expect(
+      await screen.findByText(
+        /3 workspaces in 1 organization would switch memory provider, 2 of them already holding memory/,
+      ),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        "3 workspaces from Otari memory to Cloud memory, 2 holding memory.",
+      ),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole("radio", { name: /Only workspaces with no memory yet/ }),
+    ).toBeChecked()
+    expect(sent).toEqual([])
+
+    await user.click(screen.getByRole("button", { name: "Apply the change" }))
+
+    await waitFor(() =>
+      expect(sent).toEqual([
+        expect.objectContaining({
+          mode: "external",
+          provider_id: "prov-cloud",
+          moves: "keep_existing",
+        }),
+      ]),
+    )
+  })
+
+  it("leaves everything as it was when the confirmation is cancelled", async () => {
+    const sent = await renderSection(
+      organizationMemoryProvider(),
+      memoryProviderImpact(),
+    )
+    const user = userEvent.setup()
+
+    await pickOption(user, "Memory provider", "Cloud memory")
+    await user.click(await screen.findByRole("button", { name: "Cancel" }))
+
+    expect(sent).toEqual([])
+    expect(selectTrigger("Memory provider")).toHaveTextContent(
+      "Deployment default (Otari memory)",
+    )
+  })
+
   it("names what inheriting gives and where it keeps memory", async () => {
     await renderSection(organizationMemoryProvider())
 

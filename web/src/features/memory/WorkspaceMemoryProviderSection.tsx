@@ -20,6 +20,7 @@ import {
   inheritChoice,
   optionChoice,
   parseChoice,
+  providerName,
 } from "./memoryProviderLabels"
 
 const PROVIDER_LABEL = "Memory provider"
@@ -86,6 +87,7 @@ export function WorkspaceMemoryProviderSection({
   }
 
   const isLocked = !canManage || save.isPending
+  const chosen = choiceValue(current.mode, current.provider_id)
   const checked = current.settings_fields.map((field) => ({
     field,
     result: settingValue(field, draft[field.name] ?? ""),
@@ -111,6 +113,13 @@ export function WorkspaceMemoryProviderSection({
       title={PROVIDER_LABEL}
       description="Where this workspace's memory is kept. The switches below are this workspace's whatever the provider; the ones a provider does not take are left out."
     >
+      {current.pinned ? (
+        <InfoBanner>
+          This workspace was kept on {providerName(current.effective)} when the
+          provider above it changed, so the memory it holds stays where it is.
+          Choose the organization's choice to move it there.
+        </InfoBanner>
+      ) : null}
       {current.effective.workspace_choice_ignored ? (
         <InfoBanner>
           This workspace chose a provider of its own, but its organization now
@@ -127,7 +136,7 @@ export function WorkspaceMemoryProviderSection({
         control={
           <Select
             label={PROVIDER_LABEL}
-            value={choiceValue(current.mode, current.provider_id)}
+            value={chosen}
             onChange={(value) =>
               save.mutate({ workspaceId, body: parseChoice(value) })
             }
@@ -136,9 +145,17 @@ export function WorkspaceMemoryProviderSection({
                 "Organization's choice",
                 current.organization_provider,
               ),
-              ...current.options.map(optionChoice),
+              // A pinned workspace whose organization chooses for it may keep
+              // its pin or inherit, and pick nothing else.
+              ...current.options
+                .map(optionChoice)
+                .map((option) =>
+                  current.may_choose || option.value === chosen
+                    ? option
+                    : { ...option, isDisabled: true },
+                ),
             ]}
-            isDisabled={isLocked || !current.may_choose}
+            isDisabled={isLocked || (!current.may_choose && !current.pinned)}
             shouldReserveMessage={false}
             className="w-full"
           />

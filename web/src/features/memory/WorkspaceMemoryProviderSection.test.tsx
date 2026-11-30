@@ -164,4 +164,33 @@ describe("WorkspaceMemoryProviderSection", () => {
     ).toHaveTextContent("Search filters")
     expect(screen.getByText("Cloud")).toBeInTheDocument()
   })
+
+  it("says a pinned workspace stays where its memory is, and lets it keep the pin or inherit, nothing else", async () => {
+    const sent = renderSection(
+      workspaceMemoryProvider({
+        mode: "builtin",
+        pinned: true,
+        effective: effectiveProvider({ source: "workspace" }),
+        organization_provider: ON_CLOUD,
+      }),
+    )
+    const user = userEvent.setup()
+
+    expect(
+      screen.getByText(/This workspace was kept on Otari memory/),
+    ).toBeInTheDocument()
+    const picker = selectTrigger("Memory provider")
+    expect(picker).toBeEnabled()
+    await user.click(picker)
+    expect(
+      await screen.findByRole("option", { name: /^Cloud memory/ }),
+    ).toHaveAttribute("aria-disabled", "true")
+    await user.click(
+      screen.getByRole("option", { name: /Organization's choice/ }),
+    )
+
+    await waitFor(() =>
+      expect(sent).toEqual([{ mode: "inherit", provider_id: null }]),
+    )
+  })
 })

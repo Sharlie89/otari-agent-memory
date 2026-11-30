@@ -1,6 +1,7 @@
 import type {
   EffectiveMemoryProvider,
   MemoryProvider,
+  MemoryProviderImpact,
   MemoryProviderOption,
   MemoryProviderType,
   OrganizationMemoryProvider,
@@ -70,7 +71,6 @@ export function organizationMemoryProvider(
 }
 
 const EVERY_SWITCH = {
-  tombstone_days: true,
   retention_days: true,
   recall_min_similarity: true,
   recall_rerank: true,
@@ -86,6 +86,7 @@ export function workspaceMemoryProvider(
     mode: "inherit",
     provider_id: null,
     may_choose: false,
+    pinned: false,
     organization_provider: effectiveProvider(),
     options: [BUILTIN_OPTION, providerOption()],
     effective: effectiveProvider(),
@@ -136,6 +137,31 @@ export function memoryProvider(
     workspaces: 0,
     created_at: "2026-11-28T10:00:00Z",
     updated_at: "2026-11-28T10:00:00Z",
+    ...overrides,
+  }
+}
+
+export function memoryProviderImpact(
+  overrides: Partial<MemoryProviderImpact> = {},
+): MemoryProviderImpact {
+  return {
+    organizations: 1,
+    organizations_with_memory: 1,
+    workspaces: 3,
+    workspaces_with_memory: 2,
+    workspaces_stopping: 0,
+    groups: [
+      {
+        from_name: "Otari",
+        from_provider_id: null,
+        to_name: "Cloud memory",
+        to_provider_id: "prov-cloud",
+        stops: false,
+        workspaces: 3,
+        workspaces_with_memory: 2,
+      },
+    ],
+    requires_confirmation: true,
     ...overrides,
   }
 }

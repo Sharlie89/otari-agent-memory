@@ -11,6 +11,7 @@ import {
   NO_SWITCHES,
   workspaceMemoryProvider,
 } from "@/tests/memoryProviders"
+import { pickOption } from "@/tests/select"
 
 const WORKSPACE = "ws-1"
 const URL = `${API_ROOT}/workspaces/${WORKSPACE}/memory`
@@ -119,6 +120,34 @@ afterEach(() => {
 })
 
 describe("WorkspaceMemorySection", () => {
+  it("keeps how long a forgotten fact stays out whatever the provider, and changes it", async () => {
+    const sent = await renderSection(
+      memory(),
+      true,
+      workspaceMemoryProvider({
+        effective: effectiveProvider({
+          kind: "external",
+          provider_id: "prov-cloud",
+          name: "Cloud memory",
+          routing_locality: "cloud",
+        }),
+        supported_switches: NO_SWITCHES,
+      }),
+    )
+
+    await pickOption(
+      userEvent.setup(),
+      "Keep a forgotten fact out for",
+      "365 days",
+    )
+
+    await waitFor(() => expect(sent).toHaveLength(1))
+    expect(sent[0]).toEqual({
+      method: "PUT",
+      body: expect.objectContaining({ tombstone_days: 365 }),
+    })
+  })
+
   it("leaves out the switches a provider that ranks and keeps memory itself does not take", async () => {
     await renderSection(
       memory({ auto_recall: true }),

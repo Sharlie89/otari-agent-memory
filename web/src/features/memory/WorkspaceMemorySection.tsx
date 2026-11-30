@@ -34,6 +34,21 @@ const RERANK_LABEL = "Check relevance"
 const RELEVANCE_LABEL = "How relevant an entry must be"
 const SKIP_LABEL = "Skip the check when an entry is this alike"
 const MOST_LABEL = "Entries added at most"
+const FORGOTTEN_LABEL = "Keep a forgotten fact out for"
+const FORGOTTEN_OPTIONS = [30, 90, 180, 365].map((days) => ({
+  value: String(days),
+  label: `${days} days`,
+}))
+
+// The workspace's own number of days, even one set through the API that none of the presets names.
+function forgottenOptions(current: number) {
+  return FORGOTTEN_OPTIONS.some((option) => option.value === String(current))
+    ? FORGOTTEN_OPTIONS
+    : [
+        ...FORGOTTEN_OPTIONS,
+        { value: String(current), label: `${current} days` },
+      ]
+}
 
 const SIMILARITY_OPTIONS = [
   { value: "0.60", label: "Broad (0.60)" },
@@ -263,6 +278,22 @@ export function WorkspaceMemorySection({
               onChange={(next) => change({ hide_external: next })}
               label={HIDE_EXTERNAL_LABEL}
               isDisabled={locked || !current.enabled}
+            />
+          }
+        />
+        <SettingRow
+          label={FORGOTTEN_LABEL}
+          help="When a fact is forgotten, the same fact proposed again waits for an admin instead of coming straight back, for this long. Kept by Otari whatever the memory provider."
+          isNested
+          control={
+            <Select
+              label={FORGOTTEN_LABEL}
+              value={String(current.tombstone_days)}
+              onChange={(value) => change({ tombstone_days: Number(value) })}
+              options={forgottenOptions(current.tombstone_days)}
+              isDisabled={locked || !current.enabled}
+              shouldReserveMessage={false}
+              className="w-full"
             />
           }
         />

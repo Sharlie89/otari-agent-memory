@@ -7,7 +7,6 @@ import type {
   UpdateMemoryProviderRequest,
 } from "@/client"
 import { FormDialog } from "@/design-system/feedback/FormDialog"
-import { Checkbox } from "@/design-system/forms/Checkbox"
 import { Field } from "@/design-system/forms/Field"
 import { SecretField } from "@/design-system/forms/SecretField"
 import { Select } from "@/design-system/forms/Select"
@@ -25,7 +24,6 @@ interface Draft {
   apiBase: string
   apiKey: string
   locality: MemoryProviderLocality | ""
-  isDefault: boolean
 }
 
 type DraftErrors = Partial<Record<keyof Draft, string>>
@@ -46,7 +44,6 @@ function draftFrom(
     apiBase: provider?.api_base ?? "",
     apiKey: "",
     locality: provider?.routing_locality ?? "",
-    isDefault: provider?.is_default ?? false,
   }
 }
 
@@ -79,6 +76,9 @@ function check(
  * Connect a memory provider, or change one: its name, address, key, and where
  * it keeps what agents give it. Its type is fixed once connected, and what it
  * can do is asked of it, never typed in here.
+ *
+ * Making it the deployment's default is a row action of its own, since that
+ * moves every organization that inherits and is confirmed against its impact.
  *
  * The stored key is never shown: on edit the key box names its last four
  * characters and keeps the key when left blank, as long as the address stays
@@ -119,7 +119,6 @@ export function MemoryProviderForm({
       const body: UpdateMemoryProviderRequest = {
         name: draft.name.trim(),
         routing_locality: draft.locality,
-        is_default: draft.isDefault,
       }
       if (apiBase !== provider.api_base) body.api_base = apiBase
       if (draft.apiKey !== "") body.api_key = draft.apiKey
@@ -134,7 +133,7 @@ export function MemoryProviderForm({
         api_key: draft.apiKey === "" ? null : draft.apiKey,
         routing_locality: draft.locality,
         enabled: true,
-        is_default: draft.isDefault,
+        is_default: false,
       },
       { onSuccess: onClose },
     )
@@ -227,12 +226,6 @@ export function MemoryProviderForm({
         isInvalid={errors.locality !== undefined}
         errorMessage={errors.locality}
       />
-      <Checkbox
-        isSelected={draft.isDefault}
-        onChange={(isDefault) => edit({ isDefault })}
-      >
-        Make it the default for every organization that inherits
-      </Checkbox>
     </FormDialog>
   )
 }

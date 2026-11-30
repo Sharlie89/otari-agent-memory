@@ -3228,6 +3228,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/memory/providers/default/impact": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview Memory Provider Default
+         * @description What making a provider the deployment's default, or Otari's own memory where null, would do. Changes nothing.
+         *
+         *     Counts the organizations and workspaces that would switch provider, and how many already hold memory.
+         */
+        post: operations["memory-providers-preview_memory_provider_default"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/memory/providers/{provider_id}": {
         parameters: {
             query?: never;
@@ -4590,6 +4612,26 @@ export interface paths {
          */
         put: operations["memory-set_organization_memory_provider"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/me/memory/provider/impact": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview Organization Memory Provider
+         * @description What a change to the organization's memory provider would do to its workspaces. Changes nothing.
+         */
+        post: operations["memory-preview_organization_memory_provider"];
         delete?: never;
         options?: never;
         head?: never;
@@ -17686,6 +17728,11 @@ export interface components {
              * @default false
              */
             is_default: boolean;
+            /**
+             * Moves
+             * @description Confirms a change that moves workspaces to another memory provider: all moves every one; keep_existing moves only those holding no memory yet and pins the others to the provider they use now. Required, after previewing the impact, whenever the change moves any; ignored otherwise.
+             */
+            moves?: ("all" | "keep_existing") | null;
             /** Name */
             name: string;
             /**
@@ -17695,6 +17742,84 @@ export interface components {
             routing_locality: "local" | "private" | "cloud";
             /** Type */
             type: string;
+        };
+        /**
+         * MemoryProviderDefaultImpactRequest
+         * @description The deployment default a preview asks about: a connected provider, or null for Otari's own memory.
+         */
+        MemoryProviderDefaultImpactRequest: {
+            /** Provider Id */
+            provider_id: string | null;
+        };
+        /**
+         * MemoryProviderImpactPublic
+         * @description What a change to the deployment's default or an organization's provider does to the workspaces below it.
+         *
+         *     Counts the workspaces that set up memory. One that holds memory keeps it with the provider it was written to;
+         *     applying the change with keep_existing pins those where they are.
+         */
+        MemoryProviderImpactPublic: {
+            /** Groups */
+            groups: components["schemas"]["MemoryProviderMoveGroupPublic"][];
+            /**
+             * Organizations
+             * @description Organizations whose provider, or some of whose workspaces', changes.
+             */
+            organizations: number;
+            /**
+             * Organizations With Memory
+             * @description Of those, the ones with a workspace that holds memory.
+             */
+            organizations_with_memory: number;
+            /**
+             * Requires Confirmation
+             * @description Whether applying the change needs moves set.
+             */
+            requires_confirmation: boolean;
+            /**
+             * Workspaces
+             * @description Workspaces that would switch to another provider.
+             */
+            workspaces: number;
+            /**
+             * Workspaces Stopping
+             * @description Workspaces whose memory would stop, on a provider that cannot serve.
+             */
+            workspaces_stopping: number;
+            /**
+             * Workspaces With Memory
+             * @description Of those, the ones that already hold memory.
+             */
+            workspaces_with_memory: number;
+        };
+        /**
+         * MemoryProviderMoveGroupPublic
+         * @description Workspaces a change moves from one provider to another, or whose memory it stops.
+         */
+        MemoryProviderMoveGroupPublic: {
+            /** From Name */
+            from_name: string;
+            /**
+             * From Provider Id
+             * @description Null for Otari's own memory.
+             */
+            from_provider_id: string | null;
+            /**
+             * Stops
+             * @description The provider they would be on cannot serve, so their memory stops.
+             */
+            stops: boolean;
+            /** To Name */
+            to_name: string;
+            /**
+             * To Provider Id
+             * @description Null for Otari's own memory.
+             */
+            to_provider_id: string | null;
+            /** Workspaces */
+            workspaces: number;
+            /** Workspaces With Memory */
+            workspaces_with_memory: number;
         };
         /**
          * MemoryProviderOptionPublic
@@ -17873,6 +17998,11 @@ export interface components {
             enabled?: boolean | null;
             /** Is Default */
             is_default?: boolean | null;
+            /**
+             * Moves
+             * @description Confirms a change that moves workspaces to another memory provider: all moves every one; keep_existing moves only those holding no memory yet and pins the others to the provider they use now. Required, after previewing the impact, whenever the change moves any; ignored otherwise.
+             */
+            moves?: ("all" | "keep_existing") | null;
             /** Name */
             name?: string | null;
             /** Routing Locality */
@@ -19829,6 +19959,11 @@ export interface components {
              * @enum {string}
              */
             mode: "inherit" | "builtin" | "external";
+            /**
+             * Moves
+             * @description Confirms a change that moves workspaces to another memory provider: all moves every one; keep_existing moves only those holding no memory yet and pins the others to the provider they use now. Required, after previewing the impact, whenever the change moves any; ignored otherwise.
+             */
+            moves?: ("all" | "keep_existing") | null;
             /**
              * Provider Id
              * @description Required with external, ignored otherwise.
@@ -26256,6 +26391,11 @@ export interface components {
             options: components["schemas"]["MemoryProviderOptionPublic"][];
             /** @description What inherit uses. */
             organization_provider: components["schemas"]["EffectiveMemoryProviderPublic"];
+            /**
+             * Pinned
+             * @description Kept on its provider when a change above it would have moved it, whatever the organization lets it choose; choosing again, inherit included, ends it.
+             */
+            pinned: boolean;
             /** Provider Id */
             provider_id: string | null;
             /**
@@ -32189,7 +32329,7 @@ export interface operations {
                     "application/json": components["schemas"]["MemoryProviderPublic"];
                 };
             };
-            /** @description The name is taken. */
+            /** @description The name is taken, or making it the default moves workspaces and moves is unset. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -32202,6 +32342,46 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    "memory-providers-preview_memory_provider_default": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MemoryProviderDefaultImpactRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryProviderImpactPublic"];
+                };
+            };
+            /** @description No provider has this id. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
             };
         };
     };
@@ -32274,6 +32454,13 @@ export interface operations {
             };
             /** @description No provider has this id. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The default changes, which moves workspaces, and moves is unset. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -34565,6 +34752,44 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OrganizationMemoryProviderPublic"];
+                };
+            };
+            /** @description The change moves workspaces and moves is unset. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The organization cannot use it. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    "memory-preview_organization_memory_provider": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OrganizationMemoryProviderUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryProviderImpactPublic"];
                 };
             };
             /** @description The organization cannot use it. */
