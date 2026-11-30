@@ -1,16 +1,22 @@
 """What Otari does for a memory backend it does not run: guardrails, holds for review, and tombstones."""
 
+import importlib.util
+import sys
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
+import httpx
 import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from any_memory import AnyMemory
+from gateway.adapters.external_memory_adapter import ExternalMemoryBackend
 from gateway.exceptions.memory_exceptions import FORGOTTEN, GUARDRAIL_REFUSED
 from gateway.models.memory import MemoryProposal, MemoryTombstone, MemoryWorkspaceSettings
 from gateway.models.tenancy import User
@@ -235,6 +241,53 @@ async def test_a_held_write_waits_in_the_review_queue_and_an_approval_hands_it_t
     assert await _held(async_db) == []
     assert len(backend.added) == 2, "a discarded write never reaches the backend"
     assert await memory().workspaces_with_memory() and await memory().consolidate(tenants.workspace, limit=10) == 0
+
+
+def _reference_provider() -> Any:
+    """The protocol's reference provider the unit suite serves, loaded by path: ``tests/unit`` is no package."""
+    path = Path(__file__).parents[1] / "unit" / "_memory_provider_reference.py"
+    spec = importlib.util.spec_from_file_location("_memory_provider_reference", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules.setdefault(spec.name, module)
+    spec.loader.exec_module(module)
+    return module.ReferenceProvider()
+
+
+async def test_the_external_backend_over_the_wire_gets_writes_only_after_otari_checked_them(
+    memory: Memory, tenants: Tenants, async_db: AsyncSession
+) -> None:
+    await _switch(async_db, tenants.workspace, write_policy="review")
+    server = _reference_provider()
+    provider = AnyMemory.create(
+        "otari-protocol",
+        api_base="https://memory.example",
+        client=httpx.AsyncClient(transport=httpx.MockTransport(server)),
+    )
+    backend = ExternalMemoryBackend(provider)
+    assert MemoryCapability.REVIEW not in await backend.ensure_capabilities()
+    access = MemoryAccess(await _service(memory, async_db, tenants.workspace), _Resolver(backend))
+    try:
+        held = await _propose(access, tenants.alice, DEPLOY)
+        own = await _propose(access, tenants.alice, "I prefer tabs", scope="member")
+        assert held["state"] == "held" and own["state"] == "accepted"
+        assert [stored["text"] for stored in server.items.values()] == ["I prefer tabs"]
+
+        await access.approve(ADMIN, tenants.workspace, uuid.UUID(held["proposal_id"]))
+        [kept] = [stored for stored in server.items.values() if stored["text"] == DEPLOY]
+        assert kept["member_id"] == str(tenants.alice.member_id) and kept["scope"] == "workspace"
+
+        assert await access.forget(tenants.alice, kept["id"]) == 1
+        assert kept["id"] not in server.items
+        [tombstone] = await _tombstones(async_db)
+        assert tombstone.text_hash is not None and tombstone.scope == "workspace"
+
+        await _switch(async_db, tenants.workspace, write_policy="auto")
+        again = await _propose(access, tenants.bob, DEPLOY)
+        assert again["state"] == "held", "the forgotten fact waits for an admin, not in the provider"
+        assert DEPLOY not in [stored["text"] for stored in server.items.values()]
+    finally:
+        await backend.aclose()
 
 
 async def test_approving_a_forgotten_fact_lets_it_back_and_lifts_its_tombstone(

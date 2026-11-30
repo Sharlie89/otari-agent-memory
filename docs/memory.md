@@ -639,6 +639,46 @@ tool call says so.
 - **Building a provider.** `scripts/check_memory_provider_conformance.py
   --base-url <url>` checks a running service against the protocol.
 
+### What Otari checks before a provider keeps a write
+
+The [consolidator](#how-a-proposal-becomes-memory) does not run for a
+workspace whose memory a provider keeps. Otari still runs its checks on every
+write, and does so before the write reaches the provider:
+
+1. **The organization's mandated guardrails** run on the text, as they do on a
+   proposal to Otari's own memory. If a `block` mandate flags a shared write, or
+   a mandate that fails closed cannot run, the write waits for an admin with the
+   reason `guardrail` or `guardrail_unavailable`. A member's own write is
+   refused instead, because no admin reads a member's memory.
+2. **Tombstones.** A write that matches something the workspace forgot waits for
+   an admin with the reason `forgotten`, or is refused if it is a member's own.
+   It matches if it has the same text, after case, spacing and closing
+   punctuation are normalized, or if it is as alike as `memory_forgotten_similarity`
+   (shared) or `memory_forgotten_member_similarity` (a member's own). If a
+   tombstone holds an embedding and the embedding model cannot answer, a shared
+   write waits for an admin with the reason `model`.
+3. **Review.** Under the `review` write policy, a shared write waits for an admin
+   with the reason `policy`, unless the provider declares that it holds writes
+   for review itself.
+
+A write that waits is kept sealed in Otari, like a proposal to its own memory,
+and is listed in the same review queue. The agent's answer has `state: "held"`.
+Approving it sends it to the provider as its author wrote it. It is checked
+against the tombstones again first, so a write approved for another reason that
+turns out to be a forgotten fact waits again as `forgotten`. Approving a
+`forgotten` write lifts the tombstone it matched. Discarding a write deletes it,
+and the provider never sees it.
+
+`memory_forget` reads the item from the provider before deleting it, and Otari
+keeps a tombstone of it and of every version the provider returns. The
+tombstone is never the text: it is a keyed hash of the normalized text, under the
+workspace's data key, plus the sealed embedding where the deployment has an
+embedding model. It lasts the workspace's `tombstone_days`. If the provider
+refuses the delete, Otari removes the tombstone again. Otari keeps these
+tombstones even for a provider that declares tombstones of its own, so that
+`tombstone_days` and the review queue work the same whichever service keeps the
+memory.
+
 ## Settings
 
 | Setting | Default | Purpose |
