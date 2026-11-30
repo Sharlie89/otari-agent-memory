@@ -618,8 +618,11 @@ only keeps the memory and finds it again. Nothing about the tools or automatic
 recall changes for an agent.
 
 A connection is a provider type (`otari-protocol` or `everos`), the service's
-base URL and, where it asks for one, a bearer credential. Saving or testing a
-connection asks the service what it supports, and Otari uses only that: a
+base URL and, where it asks for one, a bearer credential. An operator connects
+one, and each organization and workspace chooses it, as
+[Choose a memory provider](#choose-a-memory-provider) describes. Saving or testing a
+connection asks the service what it supports, Otari stores the answer, and uses
+only that, without asking again on a request: a
 provider that does not declare feedback is never sent a confirm or a flag, one
 that does not keep a member's own memory never receives a member-scope write,
 and the same goes for search filters. EverOS keeps members' memories and the
@@ -683,13 +686,10 @@ memory.
 
 ## Choose a memory provider
 
-Otari's own memory, everything above this section, is one memory provider. A
-deployment can also connect another company's memory service, and then each
-organization, and each workspace where its organization allows, chooses which
-one keeps its memory. Otari stays in front of every provider: it decides who may
-read and write, screens what agents propose, runs the organization's guardrails,
-holds writes for review, and meters every call, whichever provider keeps the
-memory.
+Otari's own memory is one memory provider, and every provider a deployment
+connects is another. Which one keeps a workspace's memory is chosen at three
+levels, and every memory call, a tool call, automatic recall or the approval of a
+held write, is served by the one the levels resolve to at that moment.
 
 Each level chooses in one place, and a level that does not choose inherits:
 
@@ -716,7 +716,10 @@ curl -X POST "$OTARI_URL/api/v1/memory/providers" \
 ```
 
 - **The types are the build's.** The list answers with the provider types this
-  deployment can connect (`types`); a type it does not list is refused.
+  deployment can connect (`types`): `otari-protocol` and `everos`. A type it does
+  not list is refused, and no provider may be named `otari`, which is Otari's
+  own memory's name. A workspace on EverOS may choose its search method
+  (`search_method`) as its own setting.
 - **The key is stored encrypted** under `OTARI_SECRET_KEY`, as a hosted
   provider's is, and never returned: the list shows its last four characters.
   The address is checked as a hosted provider's is, and shown without any
@@ -753,6 +756,10 @@ say which provider is selected and why it cannot serve.
 A workspace that chose a provider of its own while its organization later stops
 letting workspaces choose keeps its choice, which does nothing until the
 organization allows choosing again; the workspace's tab says so.
+
+Changing a workspace's provider erases nothing from the provider it leaves, and
+moves nothing to the one it goes to: what it holds stays where it was written.
+Erase the workspace's memory first where that is what is wanted.
 
 ### Changing a provider that others inherit
 
