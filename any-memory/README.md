@@ -102,6 +102,12 @@ The limits, which `capabilities()` states by declaring `member_scope` and nothin
 - It has no authentication of its own and expects a gateway in front; `api_key` is sent as a bearer
   credential for that gateway.
 
+## Adding a provider
+
+A provider is one module under `src/any_memory/providers/`, listed in `_registry.py`, with its own
+`tests/test_<name>.py`. The checklist it follows is the memory section of the
+[any-provider skill](../.github/skills/any-provider/SKILL.md#memory-checklist-any-memory).
+
 ## Tests
 
 From the repository root, `make test-libs` runs this package's tests apart from the gateway's.
