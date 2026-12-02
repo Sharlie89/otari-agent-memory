@@ -102,6 +102,13 @@ The limits, which `capabilities()` states by declaring `member_scope` and nothin
 - It has no authentication of its own and expects a gateway in front; `api_key` is sent as a bearer
   credential for that gateway.
 
+## Tests
+
+From the repository root, `make test-libs` runs this package's tests apart from the gateway's.
+`tests/test_conformance.py` holds the checks every provider must pass. A provider joins them by adding
+a fake of its service to `SCENARIOS`, which behaves as the real service does on a write, slow paths
+included; the suite fails until it has one.
+
 ## Privacy
 
 A provider stores what it is sent as plaintext. Otari seals the memory it keeps itself, but it cannot
