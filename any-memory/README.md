@@ -150,14 +150,17 @@ mapping = {
             "entities.0.entityType": "workspace_id",
             "entities.0.observations.0": "text",
         },
-        "id": "0.name",        # where the result holds the new item's id; optional
-        "state": "accepted",   # or "pending" for a server that decides later
+        "id": "0.name",  # where the result holds the new item's id; optional
+        "state": "accepted",  # or "pending" for a server that decides later
     },
     # Optional: recall (else search with the turn), get, forget, confirm, flag, erase.
-    "get": {"tool": "open_nodes", "arguments": {"names.0": "item_id", "workspace": "workspace_id"},
-            "results": {"items": "entities", "id": "name", "text": "observations"}},
+    "get": {
+        "tool": "open_nodes",
+        "arguments": {"names.0": "item_id", "workspace": "workspace_id"},
+        "results": {"items": "entities", "id": "name", "text": "observations"},
+    },
     "forget": {"tool": "delete_entities", "arguments": {"entityNames.0": "item_id", "workspace": "workspace_id"}},
-    "capabilities": ["tombstones"],   # declared by hand
+    "capabilities": ["tombstones"],  # declared by hand
     "shared_by_all_workspaces": False,
 }
 ```
