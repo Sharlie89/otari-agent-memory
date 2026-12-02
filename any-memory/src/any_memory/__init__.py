@@ -8,12 +8,13 @@ async with AnyMemory.create("otari-protocol", api_base="https://memory.example.c
 
 # The library's own version, bumped in the PR that changes the library. Set
 # before the imports: ``_http`` reads it while this package is still importing.
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 from any_memory._api import DEFAULT_TIMEOUT, AnyMemory
 from any_memory._errors import (
     AnyMemoryError,
     CapabilityNotSupportedError,
+    InvalidSettingError,
     ItemNotFoundError,
     MissingSettingError,
     ProviderError,
@@ -35,6 +36,7 @@ from any_memory._types import (
     Write,
     WriteState,
 )
+from any_memory.providers._mcp_mapping import McpMapping
 
 __all__ = [
     "DEFAULT_TIMEOUT",
@@ -45,11 +47,13 @@ __all__ = [
     "Context",
     "FeedbackReceipt",
     "FlagReason",
+    "InvalidSettingError",
     "Item",
     "ItemKind",
     "ItemNotFoundError",
     "ItemScope",
     "ItemWithHistory",
+    "McpMapping",
     "MissingSettingError",
     "ProviderError",
     "ProviderMetadata",

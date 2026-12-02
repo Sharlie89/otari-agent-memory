@@ -61,6 +61,16 @@ class UnsupportedSettingError(AnyMemoryError):
         super().__init__(f"{provider} does not take the setting {setting!r}")
 
 
+class InvalidSettingError(AnyMemoryError):
+    """A setting the provider takes, with a value it refuses. ``reason`` names what is wrong, never the value."""
+
+    def __init__(self, provider: str, setting: str, reason: str) -> None:
+        self.provider = provider
+        self.setting = setting
+        self.reason = reason
+        super().__init__(f"{provider} setting {setting} is invalid: {reason}")
+
+
 class UnsupportedProviderError(AnyMemoryError):
     """A provider name this package does not serve."""
 
