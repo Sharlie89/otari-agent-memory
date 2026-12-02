@@ -138,6 +138,7 @@ async def test_add_posts_one_message_then_flushes(make_provider: Make) -> None:
     assert sent.paths() == ["/api/v2/memory/add", "/api/v2/memory/flush"]
     add, flush = (json.loads(request.content) for request in sent.requests)
     assert add["project_id"] == "ws-1" and add["app_id"] == "otari"
+    assert add["async_mode"] is True
     assert add["messages"] == [
         {"sender_id": "workspace", "role": "user", "timestamp": 1795771800000, "content": "We deploy on Thursdays."}
     ]

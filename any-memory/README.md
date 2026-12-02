@@ -82,7 +82,7 @@ protocol above, so this adapter maps Otari's model onto its own:
 | workspace | `project_id` (inside one `app_id`, the `app_id` setting, `otari` by default) |
 | member | a user owner: `user_id` is the member id |
 | workspace scope | a second user owner named by the `workspace_owner` setting (`workspace` by default) |
-| `add` | `POST /memory/add` of one message from the owner, then `POST /memory/flush` |
+| `add` | `POST /memory/add` of one message from the owner with `async_mode`, then `POST /memory/flush` |
 | `recall`, `search` | `POST /memory/search` once per owner the member may see (EverOS takes exactly one), merged by score; method from the `search_method` setting (`hybrid` by default) |
 | `get`, `forget` | the episode id names its owner; `get` pages `POST /memory/get`, `forget` is `POST /memory/delete_by_ids` |
 | `erase` | `POST /memory/purge` and `/purge/confirm` for the workspace's project, then the job is polled |
@@ -94,6 +94,8 @@ The limits, which `capabilities()` states by declaring `member_scope` and nothin
 - EverOS keeps no item kind, so every item comes back as `fact`, and `recall` ignores earlier turns.
 - A write is a message that EverOS extracts memory from, so it may keep nothing, and it answers no item
   id: the receipt's `id` is `None`, and its state is `pending` when EverOS queued the work.
+- A write is sent with `async_mode`. Without it EverOS runs the extraction model inside the request,
+  which outlasts the default timeout: the write would fail although EverOS keeps what it extracts.
 - It has no read by id: `get` pages the owner's episodes (up to 500).
 - An agent owner would hold the cases and skills EverOS learns from agent runs, not the facts Otari's
   workspace scope holds, so the workspace scope is a user owner instead.

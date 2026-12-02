@@ -10,8 +10,11 @@ How Otari's model maps onto EverOS's, read from its source (``src/everos/entrypo
   setting (``workspace`` by default), inside the workspace's project. An
   agent owner would hold cases and skills EverOS learns from agent runs, not
   the facts Otari's workspace scope holds.
-* ``add`` posts the text as one message from the owner, then flushes, because
-  EverOS buffers a session's trailing messages until a flush extracts them.
+* ``add`` posts the text as one message from the owner with ``async_mode``, then
+  flushes, because EverOS buffers a session's trailing messages until a flush
+  extracts them. Without ``async_mode`` EverOS runs boundary detection and the
+  extraction LLM inside the request (seconds with a local model), which outlives
+  the host's timeout; with it both calls answer 202 at once and a worker extracts.
   EverOS extracts what it judges worth keeping, so a write can yield no item,
   and it answers no item id: the receipt carries none.
 * ``recall`` and ``search`` ask ``/memory/search`` once per owner the member
@@ -222,7 +225,7 @@ class EverOSProvider(AnyMemory):
             "timestamp": int(write.observed_at.timestamp() * 1000),
             "content": write.text,
         }
-        await self._post("/memory/add", {**scope, "messages": [message]}, ok=(200, 202))
+        await self._post("/memory/add", {**scope, "messages": [message], "async_mode": True}, ok=(200, 202))
         data = await self._post("/memory/flush", scope, ok=(200, 202))
         return Receipt(state="pending" if data.get("status") == "queued" else "accepted")
 
