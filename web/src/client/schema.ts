@@ -17864,6 +17864,13 @@ export interface components {
             /** Name */
             name: string;
             /**
+             * Options
+             * @description What its type takes beyond the address and key, checked by the type; see each type's takes_options. Not secret: put a credential in api_key.
+             */
+            options?: {
+                [key: string]: unknown;
+            } | null;
+            /**
              * Routing Locality
              * @enum {string}
              */
@@ -18016,6 +18023,13 @@ export interface components {
             /** Name */
             name: string;
             /**
+             * Options
+             * @description What its type takes beyond the address and key, as it was checked; null where it has none. Never a credential: the key is the one secret a provider keeps.
+             */
+            options: {
+                [key: string]: unknown;
+            } | null;
+            /**
              * Organizations
              * @description Organizations that chose it.
              */
@@ -18110,6 +18124,11 @@ export interface components {
              * @description What a workspace may set for it.
              */
             settings: components["schemas"]["MemoryProviderSettingFieldPublic"][];
+            /**
+             * Takes Options
+             * @description Whether a provider of this type takes options beyond its address and key, such as the mcp type's mapping of a server's own tools.
+             */
+            takes_options: boolean;
             /** Type */
             type: string;
         };
@@ -18138,6 +18157,13 @@ export interface components {
             moves?: ("all" | "keep_existing") | null;
             /** Name */
             name?: string | null;
+            /**
+             * Options
+             * @description Replace its options; null removes them. Changing them asks it again what it can do.
+             */
+            options?: {
+                [key: string]: unknown;
+            } | null;
             /** Routing Locality */
             routing_locality?: ("local" | "private" | "cloud") | null;
         };

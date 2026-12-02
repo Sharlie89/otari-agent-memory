@@ -192,6 +192,64 @@ describe("MemoryProvidersPage", () => {
     )
   })
 
+  it("sends the options of a type that takes them once they read as one JSON object", async () => {
+    const requests = mockApi({
+      rows: [],
+      types: [
+        memoryProviderType({
+          type: "mcp",
+          label: "MCP memory server",
+          takes_options: true,
+        }),
+      ],
+    })
+    await renderPage()
+    const user = userEvent.setup()
+
+    await user.click(
+      (await screen.findAllByRole("button", { name: "Connect provider" }))[0],
+    )
+    const dialog = await screen.findByRole("dialog", {
+      name: "Connect a memory provider",
+    })
+    await user.type(within(dialog).getByLabelText("Name"), "Graph memory")
+    await user.type(
+      within(dialog).getByLabelText("Address"),
+      "https://memory.example/mcp",
+    )
+    await pickOption(user, "Where it keeps memory", "Private network", dialog)
+    const options = within(dialog).getByLabelText("Options")
+    await user.type(options, "not json")
+    await user.click(within(dialog).getByRole("button", { name: "Connect" }))
+    expect(
+      await within(dialog).findByText("Options are one JSON object."),
+    ).toBeInTheDocument()
+    expect(writes(requests)).toEqual([])
+
+    await user.clear(options)
+    await user.type(options, '{{"auth_header": "X-Api-Key"}')
+    await user.click(within(dialog).getByRole("button", { name: "Connect" }))
+
+    await waitFor(() =>
+      expect(writes(requests)).toEqual([
+        {
+          url: `${API_ROOT}/memory/providers`,
+          method: "POST",
+          body: {
+            name: "Graph memory",
+            type: "mcp",
+            api_base: "https://memory.example/mcp",
+            api_key: null,
+            routing_locality: "private",
+            options: { auth_header: "X-Api-Key" },
+            enabled: true,
+            is_default: false,
+          },
+        },
+      ]),
+    )
+  })
+
   it("switches a provider off through a patch of its own row", async () => {
     const requests = mockApi()
     await renderPage()
