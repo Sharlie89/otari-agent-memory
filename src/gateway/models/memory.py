@@ -130,6 +130,8 @@ class MemoryProvider(Base):
     # What every level that inherits uses; with none, Otari's own memory.
     is_default: Mapped[bool] = mapped_column(default=False, server_default=false())
     capabilities: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")
+    # What the operator configured beyond the address and key, as its type checked it; None where the type takes none.
+    options: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     # When the provider last answered with its capabilities; None while it never has.
     capabilities_checked_at: Mapped[datetime | None] = mapped_column(UtcDateTime())
     created_at: Mapped[datetime] = mapped_column(

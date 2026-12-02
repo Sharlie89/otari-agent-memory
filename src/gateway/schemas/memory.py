@@ -5,9 +5,10 @@ fields refused, so a tool call can only carry what the tool reads. No argument
 names a workspace or a member: those come from the caller's key.
 """
 
+import json
 import uuid
 from datetime import UTC, date, datetime
-from typing import Annotated, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -458,6 +459,16 @@ MemoryProviderUnavailableReason = Literal[
     "not_allowed",
 ]
 PROVIDER_SETTINGS_MAX = 32
+# A provider's options are a configuration, not data: an MCP mapping of every operation fits well inside this.
+PROVIDER_OPTIONS_MAX_BYTES = 16 * 1024
+
+
+def _bounded_options(value: dict[str, Any] | None) -> dict[str, Any] | None:
+    if value is not None and len(json.dumps(value)) > PROVIDER_OPTIONS_MAX_BYTES:
+        raise ValueError(f"options must be at most {PROVIDER_OPTIONS_MAX_BYTES} bytes of JSON")
+    return value
+
+
 # How a change that moves workspaces to another provider is applied, once its impact was shown.
 MemoryProviderMoves = Literal["all", "keep_existing"]
 
@@ -487,6 +498,10 @@ class MemoryProviderTypePublic(BaseModel):
     settings: list[MemoryProviderSettingFieldPublic] = Field(description="What a workspace may set for it.")
     requires_api_base: bool
     requires_api_key: bool
+    takes_options: bool = Field(
+        description="Whether a provider of this type takes options beyond its address and key, such as the mcp "
+        "type's mapping of a server's own tools."
+    )
 
 
 class MemoryProviderPublic(BaseModel):
@@ -507,6 +522,10 @@ class MemoryProviderPublic(BaseModel):
     capabilities: list[MemoryCapability] = Field(description="What it declared it does beyond the basics.")
     capabilities_checked_at: datetime | None = Field(
         description="When it last answered with its capabilities; null while it never has, and its type's are assumed."
+    )
+    options: dict[str, Any] | None = Field(
+        description="What its type takes beyond the address and key, as it was checked; null where it has none. "
+        "Never a credential: the key is the one secret a provider keeps."
     )
     organizations: int = Field(description="Organizations that chose it.")
     workspaces: int = Field(description="Workspaces that chose it.")
@@ -531,6 +550,11 @@ class MemoryProviderCreate(BaseModel):
     api_base: str | None = Field(default=None, max_length=1024)
     api_key: str | None = Field(default=None, min_length=1, max_length=4096)
     routing_locality: MemoryProviderLocality
+    options: dict[str, Any] | None = Field(
+        default=None,
+        description="What its type takes beyond the address and key, checked by the type; see each type's "
+        "takes_options. Not secret: put a credential in api_key.",
+    )
     enabled: bool = True
     is_default: bool = Field(default=False, description="Make it what every inheriting organization uses.")
     moves: MemoryProviderMoves | None = Field(
@@ -548,6 +572,8 @@ class MemoryProviderCreate(BaseModel):
             raise ValueError("name must not be blank")
         return trimmed
 
+    _options = field_validator("options")(_bounded_options)
+
 
 class MemoryProviderUpdate(BaseModel):
     """Change a memory provider. An omitted field keeps its value, the key included unless the address changes."""
@@ -559,6 +585,10 @@ class MemoryProviderUpdate(BaseModel):
     api_key: str | None = Field(default=None, min_length=1, max_length=4096)
     clear_api_key: bool | None = Field(default=None, description="Remove the stored key.")
     routing_locality: MemoryProviderLocality | None = None
+    options: dict[str, Any] | None = Field(
+        default=None, description="Replace its options; null removes them. Changing them asks it again what it can do."
+    )
+    _options = field_validator("options")(_bounded_options)
     enabled: bool | None = None
     is_default: bool | None = None
     moves: MemoryProviderMoves | None = Field(

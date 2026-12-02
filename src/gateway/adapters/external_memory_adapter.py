@@ -7,7 +7,7 @@ never names a workspace, member or partition.
 
 Phase 2's provider registry builds one per stored connection with
 :func:`build_external_memory_backend`, from its factory hook keyed by provider
-type; register ``everos`` and ``otari-protocol`` (``EXTERNAL_MEMORY_PROVIDER_TYPES``)
+type; register ``everos``, ``mcp`` and ``otari-protocol`` (``EXTERNAL_MEMORY_PROVIDER_TYPES``)
 to it. Validating the connection's base URL (``validate_provider_api_base``)
 belongs to the registry, which saves it.
 
@@ -40,7 +40,7 @@ from gateway.ports.memory_backend_port import (
     WriteReceipt,
 )
 
-EXTERNAL_MEMORY_PROVIDER_TYPES = ("everos", "otari-protocol")
+EXTERNAL_MEMORY_PROVIDER_TYPES = ("everos", "mcp", "otari-protocol")
 DEFAULT_TIMEOUT_S = 5.0
 """Per call, an add to EverOS being two requests; automatic recall is bounded by its caller as well."""
 
@@ -224,7 +224,7 @@ def build_external_memory_backend(
     holds the connection's own settings: ``timeout_seconds`` (a call's bound),
     ``capabilities`` (names to take as declared instead of asking the provider)
     and the provider's own (EverOS: ``app_id``, ``workspace_owner``,
-    ``search_method``). A name nothing takes raises ``ValueError``, so a mistake
+    ``search_method``; MCP: ``mapping`` and ``auth_header``). A name nothing takes raises ``ValueError``, so a mistake
     fails when the connection is saved rather than at the first call.
     ``client`` is an ``httpx.AsyncClient`` the caller owns and shares, which the
     backend sends through and never closes; None opens one of its own.
