@@ -6,6 +6,7 @@ from typing import Any
 
 import httpx
 import pytest
+from _any_memory_recorder import Recorder
 
 from any_memory import (
     AnyMemory,
@@ -17,7 +18,6 @@ from any_memory import (
     SearchFilters,
     Write,
 )
-from conftest import Recorder
 
 CTX = Context(
     workspace_id="w1",

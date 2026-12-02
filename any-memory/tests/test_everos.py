@@ -7,6 +7,7 @@ from typing import Any
 
 import httpx
 import pytest
+from _any_memory_recorder import Recorder
 
 from any_memory import (
     AnyMemory,
@@ -19,7 +20,6 @@ from any_memory import (
     Write,
 )
 from any_memory.providers import everos
-from conftest import Recorder
 
 CTX = Context(manages_workspace=False, workspace_id="ws-1", organization_id="org-1", member_id="mem-1", session_id="s1")
 Make = Callable[..., tuple[AnyMemory, Recorder]]
