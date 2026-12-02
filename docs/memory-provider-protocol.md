@@ -8,7 +8,10 @@ that implements this contract. Any company can implement it, and Otari connects
 with no code of its own for that company. This document specifies the contract
 between Otari and such a service.
 
-The contract is HTTP/JSON, described by OpenAPI. Its machine-readable form is
+The contract has two bindings. The HTTP/JSON binding is described by OpenAPI. The
+[MCP binding](#mcp-binding) carries the same operations, with the same
+semantics, as tools of an MCP server, for a provider that already is one. The
+HTTP binding's machine-readable form is
 [`public/memory-provider-openapi.yaml`](public/memory-provider-openapi.yaml),
 which an implementer can generate a server stub or a client from. The two are
 normative in different registers: the OpenAPI document is normative for shapes,
@@ -18,9 +21,10 @@ how the contract may grow. `tests/unit/test_memory_provider_contract.py` fails
 when they disagree, and `scripts/check_memory_provider_conformance.py` checks a
 running service against both.
 
-The `any-memory` library in this repository speaks the protocol as the
-`otari-protocol` provider and also holds an adapter for EverOS, a memory service
-that does not implement it. Its README says how to call either.
+The `any-memory` library in this repository speaks the HTTP binding as the
+`otari-protocol` provider and the MCP binding as the `mcp` provider, and also
+holds an adapter for EverOS, a memory service that implements neither. Its README
+says how to call each.
 
 ## Roles
 
@@ -243,6 +247,102 @@ A worked `AddItem` request body:
   }
 }
 ```
+
+## MCP binding
+
+A provider that is an MCP server implements the operations as tools: the tools
+Otari's own memory offers agents over MCP ([The tools](memory.md#the-tools)), under
+the same names, taking the same arguments and answering the same results, plus
+three of its own. A server that offers Otari's six tools connects with nothing
+configured. The semantics are this document's: tenancy, capabilities, the write
+states, idempotency, timeouts, errors and privacy hold as written above, and only
+how each travels changes.
+
+| Operation | Tool | Required |
+|---|---|---|
+| `GetCapabilities` | `memory_capabilities` | No: without it, capabilities are read from the tools (below) |
+| `Recall` | `memory_recall` | No: without it, `Recall` is `memory_search` with the turn as its query |
+| `Search` | `memory_search` | Yes |
+| `AddItem` | `memory_propose` | Yes |
+| `GetItem` | `memory_get` | Yes |
+| `ForgetItem` | `memory_forget` | Yes |
+| `ConfirmItem` | `memory_confirm` | With `feedback` |
+| `FlagItem` | `memory_flag` | With `feedback` |
+| `EraseWorkspace` | `memory_erase` | No: without it, erasing fails and the provider's own process erases |
+
+**Transport.** MCP's Streamable HTTP transport, protocol version `2025-03-26`,
+`2025-06-18` or `2025-11-25`. The connection's address is the server's MCP
+endpoint, used as given. Otari sends `initialize`, the
+`notifications/initialized` notification, `tools/list` and `tools/call`, accepts
+an answer as one JSON message or as an SSE stream, and sends the `Mcp-Session-Id`
+a server gives at `initialize` with every later message. A server that forgets a
+session answers `404`, and Otari opens a new one. Otari keeps one session per
+connection across requests, opened with the connection's credential. stdio is
+not a binding: Otari launches no processes.
+
+**Authentication.** As the HTTP binding: `Authorization: Bearer <credential>`, or
+the whole credential under another header where the connection names one
+(`auth_header`), for a server that wants, for example, `X-Api-Key`.
+
+**Arguments and results.** Those of Otari's own tools, so an agent's call and
+Otari's are the same call. `memory_search` takes `query` (at most 2,000
+characters), `limit` (1 to 10) and, with `search_filters`, `kind` (a list of
+kinds), `since` and `until`, and answers `{"results": [entry, ...]}`. An entry
+carries `id`, `text`, `kind`, `scope`, `trust`, `confidence`, `version`,
+`created_at` (the item's `recorded_at`), `observed_on` and `relevance`.
+`memory_get` takes `id` and answers `{"entry": entry, "versions": [entry, ...]}`.
+`memory_propose` takes `text`, `kind`, `scope` and `from_external_source` (the
+item's `external`) and answers `proposal_id` (the item's id, or null) and
+`state`. `memory_forget` takes `id` and answers `versions_deleted`.
+`memory_confirm` takes `id`, `memory_flag` takes `id` and `reason`, and both
+answer `confidence` and `status`. The three tools of the binding's own:
+`memory_recall` takes `turn`, `previous_turns` and `limit` and answers as
+`memory_search` does; `memory_erase` takes nothing and answers `{}`;
+`memory_capabilities` takes nothing and answers the body of `GetCapabilities`.
+A server answers in `structuredContent`, or in one text block holding the JSON.
+
+**Tenancy travels in `_meta`, never in the arguments.** Every `tools/call` but
+`memory_capabilities` carries the `context` object of [Tenancy](#tenancy) in its
+`_meta`, under the key `ai.otari/context`; `memory_erase`'s holds `workspace_id`
+alone. The arguments stay what an agent sends, which names no tenant. A server
+MUST derive its partitions from `ai.otari/context` as the HTTP binding's provider
+derives them from `context`, and MUST trust it only on a call made with the
+credential it gave Otari: an agent that reaches the same server directly is a
+tenant its own credential names, not one its `_meta` claims.
+
+The other `_meta` keys: `ai.otari/request_id` on every call, as
+`Otari-Request-Id`; `ai.otari/idempotency_key` on `memory_propose`,
+`memory_forget` and `memory_erase`, as `Idempotency-Key`, with the same
+obligations; and `ai.otari/observed_at` on `memory_propose`, the item's
+`observed_at`.
+
+**Capabilities.** Where the server lists `memory_capabilities`, Otari asks it,
+and drops a capability the tools cannot serve: `feedback` without
+`memory_confirm` and `memory_flag`, `search_filters` without `kind`, `since`
+and `until` in `memory_search`'s input schema, and `member_scope` without
+`member` among `memory_propose`'s `scope` values. Without it, those three are
+read from the tools that way, and no other is declared. A connection test fails
+when a required tool is missing.
+
+**Slow writes.** A server SHOULD NOT hold `memory_propose` open while it
+extracts or consolidates. It answers `pending` at once, or it takes the tool as an
+MCP task: it declares `tasks.requests.tools.call` and lists `memory_propose` with
+`execution.taskSupport` `optional` or `required`. Otari then calls it as a task,
+takes the `CreateTaskResult` as `pending`, and does not poll for its result.
+
+**Errors.** A tool's refusal is a result with `isError: true`. Its
+`structuredContent` carries `{"error": {"code": "..."}}` with the HTTP binding's
+codes: `not_found` from an item tool is the item not existing, and
+`capability_not_supported` a capability error. Any other error result, a
+JSON-RPC error and an HTTP status of 400 or more are a provider failure. Otari
+never shows an error's text to an agent, and its text MUST NOT carry an item or a
+query.
+
+A server whose tools have other names and shapes, such as the reference
+`server-memory` or OpenMemory, does not implement this binding. Otari can still
+connect one through a mapping the operator writes, which the
+[any-memory README](../any-memory/README.md#mcp) describes; what it can and cannot
+do then is the mapping's, not this contract's.
 
 ## Checking an implementation
 
