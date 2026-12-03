@@ -23,7 +23,7 @@ from gateway.core.config import API_ROOT
 from gateway.core.unit_of_work import create_unit_of_work
 from gateway.models.memory import MemoryProvider, MemoryWorkspaceSettings
 from gateway.models.tenancy import DashboardSession, Organization, OrganizationMember, User, Workspace
-from gateway.ports.memory_backend_port import MemoryBackendError, MemoryCapability
+from gateway.ports.memory_backend_port import MemoryBackendError, MemoryBackendSetupError, MemoryCapability
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, hash_session_token
 from gateway.services.memory import (
     ExternalProviderConfig,
@@ -41,20 +41,41 @@ PROVIDERS = f"{API_ROOT}/memory/providers"
 ORGANIZATION = f"{API_ROOT}/organizations/me/memory/provider"
 KEY = "mem-provider-secret-9876"
 
-# What the fake provider answers its connection test with; None refuses it.
-_answers: dict[str, frozenset[MemoryCapability] | None] = {}
+# What the fake provider answers its connection test with; None refuses it, and an error is raised as it is.
+_answers: dict[str, frozenset[MemoryCapability] | MemoryBackendError | None] = {}
 
 
 async def _probe(config: ExternalProviderConfig) -> frozenset[MemoryCapability]:
     answer = _answers.get(config.name, frozenset({MemoryCapability.SEARCH_FILTERS}))
     if answer is None:
         raise MemoryBackendError("refused")
+    if isinstance(answer, MemoryBackendError):
+        raise answer
     return answer
 
 
 def _build(config: ExternalProviderConfig, settings: Any) -> Any:
     return config
 
+
+# What each connection test was handed as options, in order.
+_probed_options: list[dict[str, Any]] = []
+
+
+async def _probe_mapped(config: ExternalProviderConfig) -> frozenset[MemoryCapability]:
+    _probed_options.append(dict(config.options))
+    return frozenset({MemoryCapability.TOMBSTONES}) if config.options.get("mode") == "graph" else frozenset()
+
+
+def _check_mapped(values: Any) -> dict[str, Any]:
+    if set(values) != {"mode"} or values["mode"] not in ("graph", "flat"):
+        raise ValueError("Mapped memory takes one option, mode: graph or flat.")
+    return dict(values)
+
+
+MAPPED = MemoryProviderType(
+    type="mapped", label="Mapped memory", build=_build, probe=_probe_mapped, check_options=_check_mapped
+)
 
 TOP_K = ProviderSettingField(name="top_k", label="Results", kind="integer", default=5, minimum=1, maximum=50)
 FAKE = MemoryProviderType(
@@ -70,8 +91,9 @@ FAKE = MemoryProviderType(
 @pytest.fixture
 def client(memory_client: TestClient) -> Generator[TestClient]:  # noqa: F811 - the fixture above, by name
     app = cast(FastAPI, memory_client.app)
-    app.state.memory_provider_types = MemoryProviderTypes([FAKE])
+    app.state.memory_provider_types = MemoryProviderTypes([FAKE, MAPPED])
     _answers.clear()
+    _probed_options.clear()
     try:
         yield memory_client
     finally:
@@ -161,7 +183,7 @@ def test_with_nothing_connected_the_list_offers_the_types_this_build_has(
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["data"] == []
-    assert [provider_type["type"] for provider_type in body["types"]] == ["fake"]
+    assert [(t["type"], t["takes_options"]) for t in body["types"]] == [("fake", False), ("mapped", True)]
     assert body["types"][0]["settings"][0]["name"] == "top_k"
 
 
@@ -205,6 +227,15 @@ def test_a_provider_that_does_not_answer_starts_on_its_types_defaults_until_a_te
 
     failed = client.post(f"{PROVIDERS}/{created['id']}/test", headers=master_key_header).json()
     assert (failed["ok"], failed["message"]) == (False, "The provider refused the connection test.")
+
+    _answers["cloud-memory"] = MemoryBackendSetupError(
+        "The memory server does not list the tools it needs: memory_erase."
+    )
+    incomplete = client.post(f"{PROVIDERS}/{created['id']}/test", headers=master_key_header).json()
+    assert (incomplete["ok"], incomplete["message"]) == (
+        False,
+        "The memory server does not list the tools it needs: memory_erase.",
+    )
 
     _answers["cloud-memory"] = frozenset({MemoryCapability.TOMBSTONES, MemoryCapability.HISTORY})
     passed = client.post(f"{PROVIDERS}/{created['id']}/test", headers=master_key_header).json()
@@ -489,6 +520,74 @@ def test_a_pinned_workspace_keeps_its_choice_when_saving_settings_and_inheriting
     inherited = client.put(url, json={"mode": "inherit"}, headers=master_key_header).json()
     assert (inherited["pinned"], inherited["effective"]["name"]) == (False, "cloud-memory")
     assert client.put(url, json={"mode": "builtin"}, headers=master_key_header).status_code == 403
+
+
+# -- Options a type takes beyond the address and key ---------------------------------
+
+
+def test_a_types_options_are_checked_by_it_stored_and_handed_to_its_connection_test(
+    client: TestClient, master_key_header: dict[str, str]
+) -> None:
+    created = _create(client, master_key_header, type="mapped", options={"mode": "graph"})
+
+    assert (created["options"], created["capabilities"]) == ({"mode": "graph"}, ["tombstones"])
+    assert _probed_options == [{"mode": "graph"}]
+    assert client.get(PROVIDERS, headers=master_key_header).json()["data"][0]["options"] == {"mode": "graph"}
+
+
+@pytest.mark.parametrize(
+    ("fields", "problem"),
+    [
+        ({"type": "mapped", "options": {"mode": "tree"}}, "Mapped memory takes one option"),
+        ({"type": "fake", "options": {"mode": "graph"}}, "Fake memory takes no options."),
+        ({"type": "mapped", "options": {"mode": "x" * 20_000}}, "options must be at most"),
+    ],
+)
+def test_options_a_type_refuses_are_refused_before_anything_is_stored(
+    client: TestClient, master_key_header: dict[str, str], fields: dict[str, Any], problem: str
+) -> None:
+    body = {"name": "graph-memory", "api_base": "https://memory.example", "routing_locality": "private", **fields}
+    response = client.post(PROVIDERS, json=body, headers=master_key_header)
+
+    assert response.status_code == 422, response.text
+    assert problem in response.text
+    assert client.get(PROVIDERS, headers=master_key_header).json()["data"] == []
+
+
+def test_changing_the_options_asks_the_provider_again_and_null_removes_them(
+    client: TestClient, master_key_header: dict[str, str]
+) -> None:
+    created = _create(client, master_key_header, type="mapped", options={"mode": "graph"})
+    url = f"{PROVIDERS}/{created['id']}"
+
+    renamed = client.patch(url, json={"name": "renamed"}, headers=master_key_header).json()
+    assert (renamed["options"], len(_probed_options)) == ({"mode": "graph"}, 1)
+
+    flat = client.patch(url, json={"options": {"mode": "flat"}}, headers=master_key_header).json()
+    assert (flat["options"], flat["capabilities"], _probed_options[-1]) == ({"mode": "flat"}, [], {"mode": "flat"})
+
+    refused = client.patch(url, json={"options": {"mode": "tree"}}, headers=master_key_header)
+    assert refused.status_code == 422
+
+    cleared = client.patch(url, json={"options": None}, headers=master_key_header).json()
+    assert cleared["options"] is None
+
+
+def test_selecting_a_provider_hands_over_its_options(
+    client: TestClient, master_key_header: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    workspace_id, organization_id = _workspace(db_session_factory)
+    _create(client, master_key_header, type="mapped", options={"mode": "graph"}, is_default=True, moves="all")
+    client.put(
+        f"{API_ROOT}/workspaces/{workspace_id}/memory",
+        json={"enabled": True, "workspace_scope_enabled": True, "write_policy": "auto", "tombstone_days": 30},
+        headers=master_key_header,
+    )
+
+    selected = _select(client, organization_id, workspace_id)
+
+    assert selected.config is not None
+    assert (selected.config.type, dict(selected.config.options)) == ("mapped", {"mode": "graph"})
 
 
 # -- What the request path is handed ----------------------------------------------------

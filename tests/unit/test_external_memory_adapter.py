@@ -166,7 +166,7 @@ async def test_an_unspecified_501_is_a_backend_error_not_a_capability_error() ->
 
 
 def test_the_builder_serves_both_provider_types_and_names_the_capabilities_of_everos() -> None:
-    assert EXTERNAL_MEMORY_PROVIDER_TYPES == ("everos", "otari-protocol")
+    assert EXTERNAL_MEMORY_PROVIDER_TYPES == ("everos", "mcp", "otari-protocol")
     everos = build_external_memory_backend("everos", "http://localhost:8000", None, {"app_id": "acme"})
     assert everos.name == "everos" and everos.capabilities == {MemoryCapability.MEMBER_SCOPE}
     protocol = build_external_memory_backend("otari-protocol", "https://m.example", "secret", {"timeout_seconds": 2})

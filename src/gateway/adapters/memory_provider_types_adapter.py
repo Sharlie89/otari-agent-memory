@@ -1,4 +1,4 @@
-"""The memory provider types this build connects: ``everos`` and ``otari-protocol``, through ``any_memory``.
+"""The memory provider types this build connects: ``everos``, ``mcp`` and ``otari-protocol``, through ``any_memory``.
 
 Each builds its backend with :func:`build_external_memory_backend`, from a stored provider and the workspace's
 settings for it, taking the capabilities the provider declared when it was last asked as given, so building one
@@ -6,12 +6,20 @@ makes no call. Its probe is the provider's own capability discovery, asked fresh
 
 Every backend sends through one ``httpx.AsyncClient`` the process shares, which never follows a redirect (the
 library sends nothing that way) and is never closed by a backend.
+
+An ``mcp`` provider holds an MCP session, which costs two messages to open, so its backend is kept per stored
+provider while nothing it was built from changes, and every call through it reuses the session. The session is the
+connection's, opened with the operator's credential; who each call is for travels in the call.
 """
 
+import hashlib
+import json
 from collections.abc import Awaitable, Callable, Mapping
+from typing import Any
 
 import httpx
 
+from any_memory import AnyMemory, AnyMemoryError
 from gateway.adapters.external_memory_adapter import build_external_memory_backend
 from gateway.ports.memory_backend_port import MemoryBackend, MemoryBackendError, MemoryCapability
 from gateway.services.memory import (
@@ -32,6 +40,10 @@ _EVEROS_SEARCH = ProviderSettingField(
 )
 # The settings each type's constructor takes, of those a workspace sets; the rest travel in MemoryContext.settings.
 _CONSTRUCTOR_SETTINGS: Mapping[str, frozenset[str]] = {"everos": frozenset({"search_method"})}
+# The options an operator sets on an mcp provider, each handed to the library's constructor under its name.
+_MCP_OPTIONS = frozenset({"mapping", "auth_header"})
+# Any address passes the library's own checks; it only builds the provider to check the options, and calls nothing.
+_CHECK_ADDRESS = "https://options.check.invalid/mcp"
 
 ClientFactory = Callable[[], httpx.AsyncClient]
 
@@ -49,27 +61,64 @@ def _shared_client() -> ClientFactory:
     return get
 
 
+def _check_mcp_options(values: Mapping[str, Any]) -> dict[str, Any]:
+    """An mcp provider's options, as the library that reads them checks them.
+
+    Raises:
+        ValueError: an option the type does not take, or a mapping or header the library refuses, said in words
+            that carry no value but the paths and names the operator wrote.
+    """
+    unknown = sorted(set(values) - _MCP_OPTIONS)
+    if unknown:
+        raise ValueError(f"An MCP memory server takes no option named {', '.join(unknown)}.")
+    try:
+        # A key stands in for the stored one, which an auth_header needs and which is never checked here.
+        AnyMemory.create("mcp", api_base=_CHECK_ADDRESS, api_key="check", **values)
+    except AnyMemoryError as exc:
+        raise ValueError(str(exc)) from None
+    return dict(values)
+
+
+def _fingerprint(config: ExternalProviderConfig, settings: Mapping[str, Any]) -> str:
+    """What a backend was built from, the key hashed, so a change to any of it builds a new one."""
+    material = {
+        "api_base": config.api_base,
+        "api_key": hashlib.sha256((config.api_key or "").encode()).hexdigest(),
+        "settings": settings,
+    }
+    return hashlib.sha256(json.dumps(material, sort_keys=True, default=str).encode()).hexdigest()
+
+
 def _builder(
     provider_type: str, client: ClientFactory
 ) -> Callable[[ExternalProviderConfig, Mapping[str, object]], MemoryBackend]:
     own = _CONSTRUCTOR_SETTINGS.get(provider_type, frozenset())
+    # The backend built for each stored provider, kept while what it was built from holds: only an mcp one's.
+    kept: dict[object, tuple[str, httpx.AsyncClient, MemoryBackend]] = {}
 
     def build(config: ExternalProviderConfig, settings: Mapping[str, object]) -> MemoryBackend:
         if config.api_base is None:
             raise MemoryBackendError(f"The {provider_type} memory provider has no address")
+        built_from = {
+            "capabilities": sorted(capability.value for capability in config.capabilities),
+            **{name: value for name, value in settings.items() if name in own},
+            **dict(config.options),
+        }
+        shared = client()
+        fingerprint = _fingerprint(config, built_from)
+        if provider_type == "mcp":
+            found = kept.get(config.provider_id)
+            if found is not None and found[0] == fingerprint and found[1] is shared:
+                return found[2]
         try:
-            return build_external_memory_backend(
-                provider_type,
-                config.api_base,
-                config.api_key,
-                {
-                    "capabilities": sorted(capability.value for capability in config.capabilities),
-                    **{name: value for name, value in settings.items() if name in own},
-                },
-                client=client(),
+            backend = build_external_memory_backend(
+                provider_type, config.api_base, config.api_key, built_from, client=shared
             )
         except ValueError as exc:
             raise MemoryBackendError(f"The {provider_type} memory provider could not be built") from exc
+        if provider_type == "mcp":
+            kept[config.provider_id] = (fingerprint, shared, backend)
+        return backend
 
     return build
 
@@ -81,7 +130,9 @@ def _prober(
         if config.api_base is None:
             raise MemoryBackendError(f"The {provider_type} memory provider has no address")
         try:
-            backend = build_external_memory_backend(provider_type, config.api_base, config.api_key, {}, client=client())
+            backend = build_external_memory_backend(
+                provider_type, config.api_base, config.api_key, dict(config.options), client=client()
+            )
         except ValueError as exc:
             raise MemoryBackendError(f"The {provider_type} memory provider could not be built") from exc
         try:
@@ -112,6 +163,15 @@ def external_memory_provider_types(client: ClientFactory | None = None) -> Memor
                 probe=_prober("everos", shared),
                 default_capabilities=frozenset({MemoryCapability.MEMBER_SCOPE}),
                 settings=(_EVEROS_SEARCH,),
+            ),
+            MemoryProviderType(
+                type="mcp",
+                label="MCP memory server",
+                description="A memory server over MCP: one that offers Otari's memory tools, or any other whose "
+                "tools the options map.",
+                build=_builder("mcp", shared),
+                probe=_prober("mcp", shared),
+                check_options=_check_mcp_options,
             ),
         ]
     )

@@ -104,8 +104,51 @@ def _otari_protocol() -> Answer:
     return answer
 
 
+def _mcp_reply(message_id: object, result: dict[str, Any], seconds: float) -> tuple[httpx.Response, float]:
+    return httpx.Response(200, json={"jsonrpc": "2.0", "id": message_id, "result": result}), seconds
+
+
+def _mcp() -> Answer:
+    """An MCP server with Otari's memory tools whose ``memory_propose`` extracts with a model inside the call.
+
+    It takes the tool as an MCP task, as a server with a slow write should: called as one, it answers a
+    task at once and works after; called plainly, it holds the request while it extracts.
+    """
+    scope = {"enum": ["workspace", "member"]}
+    tools = [
+        {
+            "name": name,
+            "inputSchema": {"type": "object", "properties": {"scope": scope} if name == "memory_propose" else {}},
+        }
+        for name in ("memory_search", "memory_get", "memory_propose", "memory_forget", "memory_erase")
+    ]
+    tools[2]["execution"] = {"taskSupport": "optional"}
+
+    def answer(request: httpx.Request) -> tuple[httpx.Response, float]:
+        message = json.loads(request.content)
+        if "id" not in message:
+            return httpx.Response(202), 0.0
+        method, params = message["method"], message.get("params") or {}
+        if method == "initialize":
+            capabilities: dict[str, Any] = {"tools": {}, "tasks": {"requests": {"tools": {"call": {}}}}}
+            return _mcp_reply(message["id"], {"protocolVersion": "2025-11-25", "capabilities": capabilities}, 0.01)
+        if method == "tools/list":
+            return _mcp_reply(message["id"], {"tools": tools}, 0.01)
+        if method == "tools/call" and params.get("name") == "memory_propose":
+            if params.get("task") is not None:
+                task = {"taskId": "t-1", "status": "working", "createdAt": "2026-12-02T00:00:00Z"}
+                return _mcp_reply(message["id"], {"task": task}, 0.05)
+            kept = {"proposal_id": "p-1", "state": "accepted"}
+            result = {"content": [{"type": "text", "text": json.dumps(kept)}], "isError": False}
+            return _mcp_reply(message["id"], result, EXTRACTION_SECONDS)
+        return httpx.Response(404), 0.0
+
+    return answer
+
+
 SCENARIOS: dict[str, Scenario] = {
     "everos": Scenario(_everos),
+    "mcp": Scenario(_mcp),
     "otari-protocol": Scenario(_otari_protocol),
 }
 

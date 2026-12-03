@@ -660,15 +660,16 @@ master key opens it. Keep its port on the deployment's private network.
 
 Otari's own memory is one of several things that can keep a workspace's memory.
 A deployment can instead connect a service run by another company, as long as it
-speaks the [memory provider protocol](memory-provider-protocol.md), or is
-[EverOS](https://github.com/EverMind-AI/EverOS), which Otari reaches through an
-adapter. Otari still decides who may remember and recall what, screens what is
+speaks the [memory provider protocol](memory-provider-protocol.md), over HTTP or
+as an MCP server, or is [EverOS](https://github.com/EverMind-AI/EverOS), which
+Otari reaches through an adapter, or is an MCP memory server whose tools the
+operator maps. Otari still decides who may remember and recall what, screens what is
 written, applies the workspace's switches and meters every call; the provider
 only keeps the memory and finds it again. Nothing about the tools or automatic
 recall changes for an agent.
 
-A connection is a provider type (`otari-protocol` or `everos`), the service's
-base URL and, where it asks for one, a bearer credential. An operator connects
+A connection is a provider type (`otari-protocol`, `everos` or `mcp`), the
+service's base URL and, where it asks for one, a bearer credential. An operator connects
 one, and each organization and workspace chooses it, as
 [Choose a memory provider](#choose-a-memory-provider) describes. Saving or testing a
 connection asks the service what it supports, Otari stores the answer, and uses
@@ -692,7 +693,41 @@ tool call says so.
 - **Erasing a workspace** asks the provider to delete everything it holds for it,
   and Otari asks again until it does.
 - **Building a provider.** `scripts/check_memory_provider_conformance.py
-  --base-url <url>` checks a running service against the protocol.
+  --base-url <url>` checks a running service against the protocol's HTTP
+  binding.
+
+### An MCP memory server
+
+The `mcp` type connects a memory server over MCP's Streamable HTTP transport;
+its address is the server's MCP endpoint. It works in one of two ways:
+
+- **Otari's tool convention**, with no options. A server that offers the tools
+  Otari's own memory offers agents ([The tools](#the-tools)), under the same
+  names and with the same arguments and results, implements the protocol's
+  [MCP binding](memory-provider-protocol.md#mcp-binding) and connects as it is.
+  Its capabilities are asked of its `memory_capabilities` tool, or read from
+  which tools it lists. Who each call is for travels in the call's `_meta`, never
+  in its arguments.
+- **A mapping**, for a server that already exists with tools of its own. The
+  operator writes, in the provider's options, which tool searches, writes,
+  reads, forgets and erases a workspace, where each argument comes from, how the
+  results read, and which capabilities the server has. It is data Otari checks
+  when it is saved, never a template it runs: an argument is fed from a fixed
+  list of sources or is a constant. Unless the mapping says the server keeps one
+  memory every workspace shares, every tool is sent the workspace id, which the
+  server must keep workspaces apart by. The
+  [any-memory README](../any-memory/README.md#mcp) gives the format.
+
+Either way, the server must be able to erase one workspace's memory: a server
+without `memory_erase` fails its connection test, which names the missing tool,
+and a mapping without `erase` is refused when it is saved. Deleting a
+workspace's data does not depend on what a server chose to offer.
+
+A write a server takes as an MCP task, or answers `pending`, is `pending`: Otari
+does not wait while the server extracts. Otari keeps one MCP session per
+connection and reuses it across requests. What an MCP server answers is recalled
+as any provider's is, as data other agents wrote. stdio servers cannot be
+connected, because the gateway launches no processes.
 
 ### What Otari checks before a provider keeps a write
 
@@ -766,10 +801,22 @@ curl -X POST "$OTARI_URL/api/v1/memory/providers" \
 ```
 
 - **The types are the build's.** The list answers with the provider types this
-  deployment can connect (`types`): `otari-protocol` and `everos`. A type it does
+  deployment can connect (`types`): `otari-protocol`, `everos` and `mcp`. A type it does
   not list is refused, and no provider may be named `otari`, which is Otari's
   own memory's name. A workspace on EverOS may choose its search method
   (`search_method`) as its own setting.
+- **A type may take options** (`takes_options` in `types`): what the operator
+  configures for the connection beyond its address and key, checked by the type
+  when it is saved and shown in the list, so never a secret. Only `mcp` takes
+  them: `mapping`, for a server whose tools are not Otari's, and `auth_header`,
+  the header its key travels in where the server does not take a bearer
+  credential. On the page they are one JSON object in **Options**. Changing them
+  asks the provider again what it can do.
+- **Options are not secret.** They are stored as written and returned by the
+  list. A key goes in the key field, which is stored encrypted and sent as the
+  credential, never in a mapping constant: a constant under an argument named
+  like a credential (`authorization`, `api_key`, `token`, `secret`,
+  `password`, and the like) is refused.
 - **The key is stored encrypted** under `OTARI_SECRET_KEY`, as a hosted
   provider's is, and never returned: the list shows its last four characters.
   The address is checked as a hosted provider's is, and shown without any
@@ -778,8 +825,8 @@ curl -X POST "$OTARI_URL/api/v1/memory/providers" \
   `private` (a network the organization controls) or `cloud`. Organizations
   restrict by it, so say where the provider really keeps memory. Otari's own
   memory keeps it in the deployment's database and is never restricted.
-- **What a provider can do is asked of it.** Connecting it, changing its address
-  or key, and **Test connection** (`POST .../{id}/test`) ask the provider which
+- **What a provider can do is asked of it.** Connecting it, changing its address,
+  key or options, and **Test connection** (`POST .../{id}/test`) ask the provider which
   capabilities it declares, and store them. Until it answers, its type's
   defaults are assumed and the page says so.
 - **One provider is the default at a time.** Every organization that inherits

@@ -55,6 +55,10 @@ class MemoryBackendError(Exception):
     """The backend could not answer: unreachable, too slow, or it refused the call."""
 
 
+class MemoryBackendSetupError(MemoryBackendError):
+    """The backend answered, but cannot serve as it is set up. Its message is for the operator and names no secret."""
+
+
 class MemoryCapabilityError(MemoryBackendError):
     """The call needs a capability the backend did not declare."""
 

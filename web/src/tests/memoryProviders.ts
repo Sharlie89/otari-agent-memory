@@ -113,6 +113,7 @@ export function memoryProviderType(
     settings: [],
     requires_api_base: true,
     requires_api_key: false,
+    takes_options: false,
     ...overrides,
   }
 }
@@ -133,6 +134,7 @@ export function memoryProvider(
     is_default: false,
     capabilities: ["search_filters"],
     capabilities_checked_at: "2026-11-28T10:00:00Z",
+    options: null,
     organizations: 0,
     workspaces: 0,
     created_at: "2026-11-28T10:00:00Z",

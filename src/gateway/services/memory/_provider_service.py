@@ -11,7 +11,7 @@ import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Protocol
+from typing import Any, Protocol
 from urllib.parse import urlsplit, urlunsplit
 
 from gateway.core.unit_of_work import UnitOfWork
@@ -31,6 +31,7 @@ from gateway.ports.memory_backend_port import (
     FeedbackReceipt,
     MemoryBackend,
     MemoryBackendError,
+    MemoryBackendSetupError,
     MemoryCapability,
     MemoryContext,
     MemoryFlagReason,
@@ -329,7 +330,15 @@ def _type_public(provider_type: MemoryProviderType) -> MemoryProviderTypePublic:
         settings=[_field_public(setting) for setting in provider_type.settings],
         requires_api_base=provider_type.requires_api_base,
         requires_api_key=provider_type.requires_api_key,
+        takes_options=provider_type.check_options is not None,
     )
+
+
+def _checked_options(provider_type: MemoryProviderType, values: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    try:
+        return provider_type.options_of(values)
+    except ValueError as exc:
+        raise InvalidMemoryProviderError(str(exc)) from None
 
 
 def _require_own_name(name: str) -> None:
@@ -463,6 +472,7 @@ class MemoryProviderService:
             api_key=api_key,
             routing_locality=stored.routing_locality,
             capabilities=effective.capabilities,
+            options=stored.options or {},
         )
         settings = backend_settings(effective, self._types.get(stored.type), choice)
         return SelectedMemoryProvider(effective, config, settings)
@@ -513,6 +523,7 @@ class MemoryProviderService:
         await self._check_address(provider_type, api_base, has_key=body.api_key is not None)
         if body.is_default and not body.enabled:
             raise InvalidMemoryProviderError("A provider that is off cannot be the default.")
+        options = _checked_options(provider_type, body.options)
         encrypted = self._encrypt(body.api_key)
         capabilities, checked_at, _ = await self._probe(
             provider_type,
@@ -524,6 +535,7 @@ class MemoryProviderService:
                 api_key=body.api_key,
                 routing_locality=body.routing_locality,
                 capabilities=provider_type.default_capabilities,
+                options=options or {},
             ),
         )
         async with self._uow:
@@ -534,6 +546,7 @@ class MemoryProviderService:
                 encrypted_api_key=encrypted,
                 api_key_last4=_last4(body.api_key) if body.api_key is not None else None,
                 routing_locality=body.routing_locality,
+                options=options,
                 enabled=body.enabled,
                 is_default=False,
                 capabilities=[capability.value for capability in _sorted_capabilities(capabilities)],
@@ -549,7 +562,7 @@ class MemoryProviderService:
         return public
 
     async def update_provider(self, provider_id: uuid.UUID, patch: MemoryProviderUpdate) -> MemoryProviderPublic:
-        """Change a provider. A new address or key asks it again what it can do.
+        """Change a provider. A new address, key or options ask it again what it can do.
 
         The stored key is kept when none is sent and the address stays the same: the key goes to that address.
 
@@ -569,18 +582,23 @@ class MemoryProviderService:
         has_key = new_key is not None or (keeps_key and row.encrypted_api_key is not None)
         if provider_type is not None:
             await self._check_address(provider_type, api_base, has_key=has_key)
+        options = row.options
+        if "options" in patch.model_fields_set:
+            if provider_type is None:
+                raise InvalidMemoryProviderError("This build cannot check options for a provider of this type.")
+            options = _checked_options(provider_type, patch.options)
         enabled = row.enabled if patch.enabled is None else patch.enabled
         is_default = row.is_default if patch.is_default is None else patch.is_default
         if is_default and not enabled and patch.is_default:
             raise InvalidMemoryProviderError("A provider that is off cannot be the default.")
         encrypted = row.encrypted_api_key if keeps_key else self._encrypt(new_key)
-        reprobe = provider_type is not None and (api_base != row.api_base or not keeps_key)
+        reprobe = provider_type is not None and (api_base != row.api_base or not keeps_key or options != row.options)
         capabilities: frozenset[MemoryCapability] | None = None
         checked_at: datetime | None = None
         if reprobe and provider_type is not None:
             key = new_key if not keeps_key else self._decrypt_or_none(row.encrypted_api_key)
             capabilities, checked_at, _ = await self._probe(
-                provider_type, self._config(row, api_base=api_base, api_key=key)
+                provider_type, self._config(row, api_base=api_base, api_key=key, options=options)
             )
         async with self._uow:
             row = await self._get(provider_id)
@@ -591,6 +609,7 @@ class MemoryProviderService:
                 _require_own_name(patch.name)
                 row.name = patch.name.strip() or row.name
             row.api_base = api_base
+            row.options = options
             if not keeps_key:
                 row.encrypted_api_key = encrypted
                 row.api_key_last4 = _last4(new_key) if new_key is not None else None
@@ -663,7 +682,12 @@ class MemoryProviderService:
                 )
         capabilities, checked_at, failure = await self._probe(
             provider_type,
-            self._config(row, api_base=row.api_base, api_key=self._decrypt_or_none(row.encrypted_api_key)),
+            self._config(
+                row,
+                api_base=row.api_base,
+                api_key=self._decrypt_or_none(row.encrypted_api_key),
+                options=row.options,
+            ),
         )
         if failure is not None:
             return MemoryProviderTestPublic(
@@ -857,6 +881,7 @@ class MemoryProviderService:
             is_default=row.is_default,
             capabilities=_sorted_capabilities(_capabilities(row.capabilities)),
             capabilities_checked_at=row.capabilities_checked_at,
+            options=row.options,
             organizations=await self._repos.organizations.count_choosing(row.id),
             workspaces=await self._repos.settings.count_choosing(row.id),
             created_at=row.created_at,
@@ -970,12 +995,21 @@ class MemoryProviderService:
         except TimeoutError:
             logger.warning("Memory provider %s did not answer its connection test in time", config.provider_id)
             return provider_type.default_capabilities, None, "The provider did not answer in time."
+        except MemoryBackendSetupError as exc:
+            return provider_type.default_capabilities, None, str(exc)
         except MemoryBackendError as exc:
             logger.warning("Memory provider %s failed its connection test: %s", config.provider_id, type(exc).__name__)
             return provider_type.default_capabilities, None, "The provider refused the connection test."
         return frozenset(capabilities), self._now(), None
 
-    def _config(self, row: MemoryProvider, *, api_base: str | None, api_key: str | None) -> ExternalProviderConfig:
+    def _config(
+        self,
+        row: MemoryProvider,
+        *,
+        api_base: str | None,
+        api_key: str | None,
+        options: Mapping[str, Any] | None,
+    ) -> ExternalProviderConfig:
         return ExternalProviderConfig(
             provider_id=row.id,
             name=row.name,
@@ -984,6 +1018,7 @@ class MemoryProviderService:
             api_key=api_key,
             routing_locality=row.routing_locality,
             capabilities=_capabilities(row.capabilities),
+            options=options or {},
         )
 
     @staticmethod
