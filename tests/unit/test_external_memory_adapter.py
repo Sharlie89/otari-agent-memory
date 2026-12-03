@@ -22,6 +22,7 @@ from gateway.ports.memory_backend_port import (
     FeedbackReceipt,
     MemoryBackend,
     MemoryBackendError,
+    MemoryBackendTimeoutError,
     MemoryCapability,
     MemoryCapabilityError,
     MemoryContext,
@@ -140,7 +141,7 @@ async def test_provider_failures_cross_as_backend_errors_without_text() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_slow_provider_times_out_as_a_backend_error() -> None:
+async def test_a_slow_provider_times_out_as_a_backend_timeout() -> None:
     class Slow:
         async def __call__(self, request: httpx.Request) -> httpx.Response:
             await asyncio.sleep(1)
@@ -150,7 +151,8 @@ async def test_a_slow_provider_times_out_as_a_backend_error() -> None:
     backend = ExternalMemoryBackend(
         AnyMemory.create("otari-protocol", api_base="https://m.example", client=client), timeout=0.01
     )
-    with pytest.raises(MemoryBackendError, match="in time"):
+    # A backend error, which every path answers as memory unavailable, and a timeout, which metering tells apart.
+    with pytest.raises(MemoryBackendTimeoutError, match="in time"):
         await backend.recall(CTX, "turn", [], limit=3)
 
 

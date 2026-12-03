@@ -8,6 +8,7 @@ from gateway.services.memory._experiment import (
     ExperimentArm,
     ExperimentMode,
     OperationActivity,
+    ProviderCallCost,
     SessionUsage,
 )
 from gateway.services.memory._guardrails import (
@@ -34,6 +35,13 @@ from gateway.services.memory._provider_types import (
     MemoryProviderType,
     MemoryProviderTypes,
     ProviderSettingField,
+)
+from gateway.services.memory._provider_usage import (
+    MeteredMemoryBackend,
+    MeteredProvider,
+    ProviderCall,
+    ProviderCallMeter,
+    ProviderCallPricing,
 )
 from gateway.services.memory._recall_vectors import RecallVectors
 from gateway.services.memory._service import (
@@ -72,6 +80,12 @@ __all__ = [
     "MemoryProviderTypes",
     "OrganizationProviderChoice",
     "ProviderSettingField",
+    "MeteredMemoryBackend",
+    "MeteredProvider",
+    "ProviderCall",
+    "ProviderCallCost",
+    "ProviderCallMeter",
+    "ProviderCallPricing",
     "SelectedMemoryProvider",
     "StoredProvider",
     "SwitchGate",

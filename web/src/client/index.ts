@@ -794,6 +794,15 @@ export type UpdateOrganizationMemoryProviderRequest =
 export type WorkspaceMemoryProvider = Schemas["WorkspaceMemoryProviderPublic"]
 export type UpdateWorkspaceMemoryProviderRequest =
   Schemas["WorkspaceMemoryProviderUpdate"]
+export type MemoryProviderPricing = Schemas["MemoryProviderPricing"]
+// The calls Otari made to memory providers it does not run, counted, timed
+// and, at a rate the operator set, priced; see `organization_usage.py`.
+export type MemoryProviderUsage = Schemas["MemoryProviderUsage"]
+export type MemoryProviderUsageRow = Schemas["MemoryProviderUsageRow"]
+export type MemoryProviderOperationUsage =
+  Schemas["MemoryProviderOperationUsage"]
+export type MemoryProviderCallCounts = Schemas["MemoryProviderCallCounts"]
+export type MemoryProviderOperation = MemoryProviderOperationUsage["operation"]
 
 // The per-workspace web-search configuration over the deployment-wide backend;
 // see `src/gateway/services/tenancy/workspace_web_search_service.py`.

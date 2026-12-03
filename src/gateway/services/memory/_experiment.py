@@ -22,7 +22,7 @@ import math
 import statistics
 import uuid
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Literal
 
@@ -99,6 +99,24 @@ class SessionUsage:
     @property
     def tokens(self) -> int:
         return self.input_tokens + self.output_tokens
+
+
+@dataclass(frozen=True)
+class ProviderCallCost:
+    """What one session's calls to a memory provider Otari does not run cost, where the provider has a rate.
+
+    ``cost`` sums the priced calls; ``unpriced`` counts the calls the provider answered with no rate to price them.
+    """
+
+    calls: int
+    cost: float
+    unpriced: int
+
+    def charged_to(self, usage: SessionUsage) -> SessionUsage:
+        """``usage`` with these calls' priced cost added; an unknown cost stays unknown."""
+        if usage.cost is None or not self.cost:
+            return usage
+        return replace(usage, cost=usage.cost + self.cost)
 
 
 @dataclass(frozen=True)

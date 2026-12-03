@@ -231,6 +231,7 @@ from gateway.services.tools import (
     warn_about_tool_instances,
 )
 from gateway.services.traces import RequestTraces, SpanContent, TraceWriter
+from gateway.services.usage_and_telemetry import MemoryProviderUsageWriter
 from gateway.services.workspace_scope import default_workspace_id
 from gateway.types.traces import TraceWrite, WriteResult
 from gateway.version import __version__
@@ -1391,6 +1392,7 @@ def _create_lifespan() -> Callable[[FastAPI], Any]:
         await _warn_about_legacy_tool_grants(config)
         container: Container = app.state.container
         log_writer = create_log_writer(config.log_writer_strategy, container.resolve(UsageSignalPort, None))
+        memory_provider_usage = MemoryProviderUsageWriter()
         # The retention sweep below resolves this same port, so both it and
         # the request path use whatever store this build bound.
         app.state.file_store = _resolve_file_store(config, container)
@@ -1434,6 +1436,8 @@ def _create_lifespan() -> Callable[[FastAPI], Any]:
             await log_writer.start()
             log_writer_started = True
             app.state.log_writer = log_writer
+            await memory_provider_usage.start()
+            app.state.memory_provider_usage = memory_provider_usage
             if trace_writer is not None:
                 await trace_writer.start()
                 trace_writer_started = True
@@ -1453,6 +1457,10 @@ def _create_lifespan() -> Callable[[FastAPI], Any]:
             # nothing to stop, but the refreshers above still needed cancelling.
             if log_writer_started:
                 await log_writer.stop()
+            # Taken off first, so a call that ends while it drains is not queued behind its last batch.
+            if getattr(app.state, "memory_provider_usage", None) is memory_provider_usage:
+                app.state.memory_provider_usage = None
+                await memory_provider_usage.stop()
             # After the log writer, whose last rows may still add LLM spans, and before
             # the engines close. Bounded by its own shutdown limit.
             if trace_writer is not None and trace_writer_started:
@@ -1843,6 +1851,8 @@ def create_app(config: GatewayConfig) -> FastAPI:
         memory_service=functools.partial(build_app_memory_service, state=app.state),
         memory_providers=functools.partial(build_app_memory_provider_service, state=app.state),
         memory_provider_types=functools.partial(app_memory_provider_types, app.state),
+        # Started by the lifespan; until then, and after it stops, calls are not metered.
+        memory_provider_meter=lambda: getattr(app.state, "memory_provider_usage", None),
     )
     install_rate_limits(app, config)
 

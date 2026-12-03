@@ -45,13 +45,13 @@ MemoryTrust = Literal["reviewed", "agent", "external"]
 MemorySignalKind = Literal["confirm", "flag"]
 MemoryWritePolicy = Literal["auto", "review"]
 MemoryProposalState = Literal["pending", "review"]
-# Why the consolidator left a proposal for an admin: the workspace's review policy, a contradiction with an entry,
-# an agent's change to an entry an admin reviewed, a block mandate that flagged it, a model or a mandate that could
-# not run, pass after pass, a fact the workspace forgot, or evidence older than the entry it would replace.
 # Which memory provider a level uses: what the level above it uses, Otari's own memory, or a stored provider.
 MemoryProviderMode = Literal["inherit", "builtin", "external"]
 # Where a memory provider keeps what it is given, as the operator declares it; routing's vocabulary.
 MemoryProviderLocality = Literal["local", "private", "cloud"]
+# Why the consolidator left a proposal for an admin: the workspace's review policy, a contradiction with an entry,
+# an agent's change to an entry an admin reviewed, a block mandate that flagged it, a model or a mandate that could
+# not run, pass after pass, a fact the workspace forgot, or evidence older than the entry it would replace.
 MemoryReviewReason = Literal[
     "policy",
     "conflict",
@@ -61,6 +61,11 @@ MemoryReviewReason = Literal[
     "guardrail_unavailable",
     "forgotten",
     "older_than_target",
+]
+# A call Otari makes to a memory provider it does not run, and what became of it, as its usage row names them.
+MemoryProviderOperation = Literal["recall", "search", "get", "add", "forget", "confirm", "flag", "erase"]
+MemoryProviderCallOutcome = Literal[
+    "ok", "pending", "held", "not_found", "unsupported", "timeout", "error", "cancelled"
 ]
 
 MEMORY_SCOPES: Final = get_args(MemoryScope)
@@ -73,6 +78,10 @@ MEMORY_PROPOSAL_STATES: Final = get_args(MemoryProposalState)
 MEMORY_REVIEW_REASONS: Final = get_args(MemoryReviewReason)
 MEMORY_PROVIDER_MODES: Final = get_args(MemoryProviderMode)
 MEMORY_PROVIDER_LOCALITIES: Final = get_args(MemoryProviderLocality)
+MEMORY_PROVIDER_OPERATIONS: Final = get_args(MemoryProviderOperation)
+MEMORY_PROVIDER_CALL_OUTCOMES: Final = get_args(MemoryProviderCallOutcome)
+# The outcomes in which the provider answered, which a rate prices: ``not_found`` is an answer too.
+MEMORY_PROVIDER_BILLED_OUTCOMES: Final[tuple[MemoryProviderCallOutcome, ...]] = ("ok", "pending", "held", "not_found")
 
 # Who wrote a row and how: kept as it was, so provenance outlives the key and the session.
 SOURCE_MAX_LENGTH: Final = 255
@@ -93,6 +102,8 @@ _PROVIDER_MATCHES_MODE = "(provider_mode = 'external') = (provider_id IS NOT NUL
 MEMORY_PROVIDER_DEFAULT_INDEX = "uq_memory_providers_default"
 MEMORY_PROVIDER_NAME_MAX_LENGTH: Final = 64
 MEMORY_PROVIDER_TYPE_MAX_LENGTH: Final = 32
+# The most an operator may say one call to a provider costs, in USD, so a typo cannot book a fortune per recall.
+MEMORY_PROVIDER_MAX_CALL_PRICE: Final = 100
 
 
 class MemoryProvider(Base):
@@ -132,6 +143,9 @@ class MemoryProvider(Base):
     capabilities: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")
     # What the operator configured beyond the address and key, as its type checked it; None where the type takes none.
     options: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    # What the operator says one call costs, in USD as decimal strings: ``per_call`` for every operation and
+    # ``per_operation`` by operation name. None is no rate: its calls are counted and timed, never priced.
+    call_pricing: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     # When the provider last answered with its capabilities; None while it never has.
     capabilities_checked_at: Mapped[datetime | None] = mapped_column(UtcDateTime())
     created_at: Mapped[datetime] = mapped_column(

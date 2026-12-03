@@ -358,7 +358,12 @@ is connected or allowed, and `unavailable` that the providers could not be read.
   an arm, from the moment the experiment began.
 - Memory's own model calls are charged to the arms Otari's own memory serves, as a
   per-session share. A provider Otari does not run bills its own model calls to
-  its own account, which Otari does not meter, so its arm is charged none.
+  its own account, which Otari does not meter, so its arm is charged none of those.
+  What Otari's calls to it cost is charged instead, to the very session each call
+  served, where the operator set the provider a rate (see
+  [What calls to a provider cost](#what-calls-to-a-provider-cost)). With no rate its
+  calls add nothing, and the report says so (`cost_includes_provider_calls` is
+  `false`).
 
 ## The tools
 
@@ -695,6 +700,41 @@ tool call says so.
 - **Building a provider.** `scripts/check_memory_provider_conformance.py
   --base-url <url>` checks a running service against the protocol's HTTP
   binding.
+
+### What calls to a provider cost
+
+The provider bills its customer directly; Otari meters what it asked of it.
+Every call to a provider Otari does not run leaves one usage row: the
+operation (`recall`, `search`, `get`, `add`, `forget`, `confirm`, `flag` or
+`erase`), the provider, the workspace, how long it took, how many items a
+recall or search returned, and what came of it: `ok`; `pending` or `held` for a
+write the provider will decide or holds for review; `not_found`; `unsupported`,
+refused before it left; `timeout`; `error`; or `cancelled`, a call its caller
+stopped waiting for, as automatic recall does once its time is up. A row keeps
+no memory text, no query and no credential. Otari's own memory makes no such
+calls: what it costs is its own model calls, on the ordinary usage rows.
+
+The rows are written in batches about once a second, on the metering pool and
+off the request path, so automatic recall never waits on its own metering. A
+gateway that stops writes what it has queued first; one that cannot reach its
+database drops the batch and logs it, as the usage log writer does.
+
+- **Money only at a rate the operator sets.** On **Memory providers**, a
+  provider takes a **Price per call** and, for operations it prices apart, a
+  **Price by operation** (`pricing` in `POST` and `PATCH /api/v1/memory/providers`:
+  `{"per_call": 0.001, "per_operation": {"recall": 0.002}}`, USD, from 0 to 100
+  per call). A call is priced at the rate in force when it is made, and only
+  when the provider answered it (`ok`, `pending`, `held` or `not_found`). With no
+  rate, calls are counted and timed and their cost stays empty, never a guess.
+- **Where it shows.** **Sessions**, **Memory providers** totals the calls of the
+  workspaces you may read over a period, by provider and operation; the
+  workspace's **Memory** tab shows its own last 30 days while it runs on such a
+  provider. Both read `GET /api/v1/organizations/me/usage/memory-providers`,
+  whose scope comes from your membership and which `workspace_id` narrows.
+- **Budgets.** This cost does not count toward a budget yet: a budget holds and
+  settles a request's own model and tool charges, and a provider's charge is
+  recorded beside them, with the key, workspace and session it served, for a
+  later change to settle.
 
 ### An MCP memory server
 

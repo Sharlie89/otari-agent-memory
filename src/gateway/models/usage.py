@@ -6,10 +6,31 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Literal
 
-from sqlalchemy import JSON, DateTime, ForeignKey, Index, String, UniqueConstraint, Uuid, event, false
+from sqlalchemy import (
+    JSON,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    String,
+    UniqueConstraint,
+    Uuid,
+    event,
+    false,
+    func,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from gateway.models.base import Base, UtcDateTime
+from gateway.models.memory import (
+    MEMORY_PROVIDER_CALL_OUTCOMES,
+    MEMORY_PROVIDER_NAME_MAX_LENGTH,
+    MEMORY_PROVIDER_OPERATIONS,
+    MEMORY_PROVIDER_TYPE_MAX_LENGTH,
+    SOURCE_MAX_LENGTH,
+    MemoryProviderCallOutcome,
+    MemoryProviderOperation,
+)
 from gateway.models.money import UsdCost
 
 # Mirrors ``gateway_usage_settlement.pricing_reference`` on the platform.
@@ -261,6 +282,51 @@ class UsageLog(Base):
 
     api_key = relationship("APIKey", back_populates="usage_logs")
     user = relationship("User", back_populates="usage_logs")
+
+
+def _one_of(column: str, values: tuple[str, ...]) -> str:
+    return f"{column} IN ({', '.join(repr(value) for value in values)})"
+
+
+class MemoryProviderCall(Base):
+    """One call Otari made to a memory provider it does not run: which, for whom, how long, and what came of it.
+
+    Written off the request path in batches, so a recall is never held up by its own metering. It keeps no
+    content and no credential: the operation, the outcome, how many items came back, and the cost where the
+    operator set the provider a rate, priced when the call was made. ``cost`` is null where there was no rate
+    or the call reached no answer the provider could bill, so a sum of it never invents a price.
+
+    The provider's name and type are kept as they were, so a row outlives the provider it names.
+    """
+
+    __tablename__ = "memory_provider_calls"
+    __table_args__ = (
+        CheckConstraint(_one_of("operation", MEMORY_PROVIDER_OPERATIONS), name="check_memory_provider_calls_operation"),
+        CheckConstraint(_one_of("outcome", MEMORY_PROVIDER_CALL_OUTCOMES), name="check_memory_provider_calls_outcome"),
+        # Every read is one window of some workspaces.
+        Index("ix_memory_provider_calls_workspace_created_at", "workspace_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("workspace.id", ondelete="CASCADE"))
+    # Cleared, not cascaded, when the provider is removed: what it was called is kept below.
+    provider_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("memory_providers.id", ondelete="SET NULL"), index=True
+    )
+    provider_name: Mapped[str] = mapped_column(String(MEMORY_PROVIDER_NAME_MAX_LENGTH))
+    provider_type: Mapped[str] = mapped_column(String(MEMORY_PROVIDER_TYPE_MAX_LENGTH))
+    operation: Mapped[MemoryProviderOperation] = mapped_column(String(16))
+    outcome: Mapped[MemoryProviderCallOutcome] = mapped_column(String(16))
+    latency_ms: Mapped[int] = mapped_column()
+    # How many items a recall or search returned; null for every other operation.
+    results: Mapped[int | None] = mapped_column()
+    api_key_id: Mapped[str | None] = mapped_column(ForeignKey("api_keys.id", ondelete="SET NULL"), index=True)
+    # The trace id of the session the call served, which the savings experiment deals into arms.
+    session_id: Mapped[str | None] = mapped_column(String(SOURCE_MAX_LENGTH))
+    cost: Mapped[Decimal | None] = mapped_column(UsdCost())
+    created_at: Mapped[datetime] = mapped_column(
+        UtcDateTime(), default=lambda: datetime.now(UTC), server_default=func.now()
+    )
 
 
 class AgentTelemetry(Base):

@@ -83,6 +83,9 @@ function CostNote({ report }: { report: MemoryExperiment }) {
       {cost
         ? ` Cost per session changes by ${usd.format(cost.absolute)} (${interval(cost, (value) => usd.format(value))}), ${included ? "net of memory's own model calls" : "without memory's own model calls, which have no price"}.`
         : " Cost is compared once every session's model has a price."}
+      {report.cost_includes_provider_calls
+        ? ""
+        : " A memory provider Otari does not run answered calls with no rate set, so its calls add nothing to the cost; an operator sets one on the provider."}
     </p>
   )
 }

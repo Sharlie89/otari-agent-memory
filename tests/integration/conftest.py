@@ -487,6 +487,7 @@ def _refresh_process_state(app: FastAPI, config: GatewayConfig) -> None:
         memory_service=functools.partial(build_app_memory_service, state=app.state),
         memory_providers=functools.partial(build_app_memory_provider_service, state=app.state),
         memory_provider_types=functools.partial(app_memory_provider_types, app.state),
+        memory_provider_meter=lambda: getattr(app.state, "memory_provider_usage", None),
     )
     app.state.unavailable_model_reporter = build_unavailable_model_reporter(config)
     install_rate_limits(app, config)

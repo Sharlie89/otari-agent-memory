@@ -3025,6 +3025,10 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
         "repository": None,
         "baseline": ("gateway/adapters/telemetry_storage_adapter.py",),
     },
+    "gateway.models.usage.MemoryProviderCall": {
+        "repository": "gateway/repositories/usage_and_telemetry/memory_provider_call_repository.py",
+        "baseline": (),
+    },
     "gateway.models.usage.UsageLog": {
         "repository": "gateway/repositories/usage_and_telemetry/usage_log_repository.py",
         "baseline": (

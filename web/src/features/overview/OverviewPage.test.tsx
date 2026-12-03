@@ -194,6 +194,28 @@ describe("the Sessions layout", () => {
     expect(hrefOf("Requests").search).toBe("")
   })
 
+  it("offers Memory providers as a view where the deployment serves memory", async () => {
+    mockApi()
+    render(
+      <QueryClientProvider
+        client={
+          new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        }
+      >
+        <DeploymentProvider
+          value={bootstrap({ surfaces: [...ALL_SURFACES, "memory"] })}
+        >
+          <OverviewIndex />
+        </DeploymentProvider>
+      </QueryClientProvider>,
+      { wrapper: withRouter({ url: "/sessions" }) },
+    )
+
+    await screen.findByRole("navigation", SESSIONS_VIEWS)
+    expect(hrefOf("Memory providers").pathname).toBe("/memory-usage")
+    expect(hrefOf("Memory providers").search).toBe("")
+  })
+
   it("leaves Router savings out where the deployment does not serve it", async () => {
     mockApi()
     render(

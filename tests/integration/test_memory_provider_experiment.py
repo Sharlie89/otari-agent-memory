@@ -8,16 +8,21 @@ The challenger is a real provider of the registry: the open protocol's reference
 import json
 import uuid
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, cast
 from unittest.mock import patch
 
+import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from gateway.core.config import API_ROOT, CONVERSATION_HEADER
 from gateway.models.pricing import ModelPricing
+from gateway.services.memory import SessionUsage
+from gateway.services.usage_and_telemetry import MemoryUsageLedger
 
 from .test_memory_mcp import DEPLOY, _key
 from .test_memory_mcp import memory_client as memory_client  # noqa: F401 - the fixture, used by name
@@ -294,3 +299,46 @@ def test_memory_calls_are_priced_so_cost_can_be_compared_net_of_them(
     assert unpriced["memory_call_cost_per_session"] is None, "a call with no rate leaves the cost unpriced"
     assert unpriced["cost_includes_memory_calls"] is False
     assert json.dumps(priced)
+
+
+def _flush_provider_calls(client: TestClient) -> None:
+    writer = cast(FastAPI, client.app).state.memory_provider_usage
+    portal = client.portal
+    assert portal is not None
+    portal.call(writer.flush)
+
+
+@pytest.mark.parametrize("pricing", [None, {"per_operation": {"recall": 0.25}}])
+def test_a_priced_challengers_calls_are_charged_to_the_sessions_they_served(
+    memory_client: TestClient,
+    served: _Served,
+    master_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+    pricing: dict[str, Any] | None,
+) -> None:
+    headers = _key(memory_client, master_key_header, db_session_factory)
+    _switches(memory_client, db_session_factory, master_key_header, auto_recall=True)
+    provider = _connect(memory_client, master_key_header)
+    priced = memory_client.patch(f"{PROVIDERS}/{provider}", json={"pricing": pricing}, headers=master_key_header)
+    assert priced.status_code == 200, priced.text
+    url = _url(db_session_factory)
+    assert _compare(memory_client, master_key_header, url, provider, holdout_percent=0).status_code == 200
+    responses, _ = _ask(memory_client, headers, [f"task-{index}" for index in range(SESSIONS)])
+    _flush_provider_calls(memory_client)
+    original = MemoryUsageLedger.sessions
+
+    async def free_model_calls(self: MemoryUsageLedger, *args: Any) -> dict[str, SessionUsage]:
+        # The test's chat model has no rate; a known zero leaves only the provider's calls in each session's cost.
+        return {label: replace(usage, cost=0.0) for label, usage in (await original(self, *args)).items()}
+
+    with patch.object(MemoryUsageLedger, "sessions", new=free_model_calls):
+        report = memory_client.get(f"{url}/experiment", headers=master_key_header).json()
+
+    assert any(response.headers["Otari-Memory-Arm"] == "challenger" for response in responses)
+    assert report["memory"]["cost_per_session"] == 0.0, "Otari's own memory makes no provider calls"
+    if pricing is None:
+        assert report["challenger"]["cost_per_session"] == 0.0
+        assert report["cost_includes_provider_calls"] is False, "the challenger answered with no rate"
+    else:
+        assert report["challenger"]["cost_per_session"] == pytest.approx(0.25), "one priced recall per session"
+        assert report["cost_includes_provider_calls"] is True

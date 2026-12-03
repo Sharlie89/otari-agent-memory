@@ -62,6 +62,7 @@ from gateway.services.memory._experiment import (
     Difference,
     ExperimentArm,
     ExperimentMode,
+    ProviderCallCost,
     ProviderChoice,
     SessionUsage,
     assign_arm,
@@ -193,6 +194,12 @@ class UsageLedger(Protocol):
         self, workspace_id: uuid.UUID, since: datetime, until: datetime
     ) -> dict[str, MemoryCallUsage]:
         """Memory's own model calls in the window, by their endpoint."""
+        ...
+
+    async def provider_calls(
+        self, workspace_id: uuid.UUID, since: datetime, until: datetime
+    ) -> dict[str, ProviderCallCost]:
+        """Each session's calls to memory providers Otari does not run in the window, by its trace id."""
         ...
 
 
@@ -400,6 +407,9 @@ class ExperimentReport:
     memory_call_cost_per_session: float | None
     # Whether the cost differences include memory's own model calls; false where one of them has no rate.
     cost_includes_memory_calls: bool
+    # Whether every call an arm's session made to a memory provider Otari does not run was priced: false where
+    # a provider has no rate, whose calls then add nothing to the cost compared.
+    cost_includes_provider_calls: bool
     # How often automatic recall found something, and searches agents ran, since the experiment began.
     recalls: int
     recalls_with_results: int
@@ -1064,8 +1074,9 @@ class MemoryService:
 
         Memory's own model calls are charged to the sessions of the arms Otari's own memory serves, as a mean per
         session, for tokens and cost alike: they have no session of their own, since embedding and consolidation
-        run beside the request. A provider Otari does not run bills its own calls elsewhere, so its arm is charged
-        none.
+        run beside the request. A provider Otari does not run bills its own model calls elsewhere, so its arm is
+        charged none of those; each of its sessions is charged what that session's calls to it cost, where the
+        operator set the provider a rate.
         """
         organization_id = await self._managers_or_fail().require_manager(user, workspace_id)
         if self._ledger is None:
@@ -1095,6 +1106,7 @@ class MemoryService:
                 memory_call_tokens_per_session=0.0,
                 memory_call_cost_per_session=None,
                 cost_includes_memory_calls=True,
+                cost_includes_provider_calls=True,
                 recalls=0,
                 recalls_with_results=0,
                 searches=0,
@@ -1114,11 +1126,19 @@ class MemoryService:
         until = ended_at or self._now()
         sessions = await self._ledger.sessions(workspace_id, started_at, until)
         calls = await self._ledger.memory_calls(workspace_id, started_at, until)
+        provider_calls = await self._ledger.provider_calls(workspace_id, started_at, until)
         arms: dict[ExperimentArm, list[SessionUsage]] = {"control": [], "memory": [], "challenger": []}
+        unpriced_provider_calls = 0
         for label, usage in sessions.items():
             arm = assign_arm(workspace_id, started_at, label, holdout, compares_providers=compares)
-            if arm is not None:
-                arms[arm].append(usage)
+            if arm is None:
+                continue
+            # A provider's priced calls fall on the very session they served.
+            spent = provider_calls.get(label)
+            if spent is not None:
+                usage = spent.charged_to(usage)
+                unpriced_provider_calls += spent.unpriced
+            arms[arm].append(usage)
 
         # Memory's own calls fall on the sessions of the arms Otari's own memory serves.
         metered: set[ExperimentArm] = set()
@@ -1175,6 +1195,7 @@ class MemoryService:
             memory_call_tokens_per_session=token_share,
             memory_call_cost_per_session=cost_share if priced else None,
             cost_includes_memory_calls=every_session_priced and priced,
+            cost_includes_provider_calls=unpriced_provider_calls == 0,
             recalls=recall_calls.calls if recall_calls is not None else 0,
             recalls_with_results=reads.get(RECALL_TOOL, 0),
             searches=reads.get(SEARCH_TOOL, 0),

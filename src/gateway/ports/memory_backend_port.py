@@ -59,6 +59,10 @@ class MemoryBackendSetupError(MemoryBackendError):
     """The backend answered, but cannot serve as it is set up. Its message is for the operator and names no secret."""
 
 
+class MemoryBackendTimeoutError(MemoryBackendError):
+    """The backend did not answer within the time Otari gives a call."""
+
+
 class MemoryCapabilityError(MemoryBackendError):
     """The call needs a capability the backend did not declare."""
 
@@ -254,6 +258,7 @@ __all__ = [
     "FeedbackReceipt",
     "MemoryBackend",
     "MemoryBackendError",
+    "MemoryBackendTimeoutError",
     "MemoryCapability",
     "MemoryCapabilityError",
     "MemoryContext",

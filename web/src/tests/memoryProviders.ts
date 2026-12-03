@@ -135,6 +135,7 @@ export function memoryProvider(
     capabilities: ["search_filters"],
     capabilities_checked_at: "2026-11-28T10:00:00Z",
     options: null,
+    pricing: null,
     organizations: 0,
     workspaces: 0,
     created_at: "2026-11-28T10:00:00Z",

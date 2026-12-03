@@ -86,6 +86,7 @@ from gateway.services.memory import (
     MemoryProviderService,
     MemoryProviderTypes,
     MemoryService,
+    ProviderCallMeter,
 )
 from gateway.services.organizations import MembershipListener
 from gateway.services.providers import HostedProviderService
@@ -117,6 +118,7 @@ HostedProviderServiceBuilder = Callable[[UnitOfWork], HostedProviderService]
 MemoryServiceBuilder = Callable[[UnitOfWork], MemoryService]
 MemoryProviderServiceBuilder = Callable[[UnitOfWork], MemoryProviderService]
 MemoryProviderTypesSource = Callable[[], MemoryProviderTypes]
+MemoryProviderMeterSource = Callable[[], ProviderCallMeter | None]
 Register = Callable[["Container"], None]
 
 
@@ -515,6 +517,7 @@ def _memory_backend_resolver_factory(
     memory_service: MemoryServiceBuilder | None,
     memory_providers: MemoryProviderServiceBuilder | None,
     memory_provider_types: MemoryProviderTypesSource | None,
+    memory_provider_meter: MemoryProviderMeterSource | None = None,
 ) -> UnitOfWorkPortFactory[MemoryBackendChooser]:
     """The core ``MemoryBackendResolver`` factory: the provider each workspace's levels chose.
 
@@ -522,7 +525,8 @@ def _memory_backend_resolver_factory(
     and the choice is read by the provider service ``memory_providers`` builds on it; both builders live in the
     API layer, as the hosted-provider service's does. ``memory_provider_types`` is read on each call, so the
     registry the app holds is the one in force. A container built without the provider service, as a worker's
-    is, answers Otari's own memory for every workspace.
+    is, answers Otari's own memory for every workspace. ``memory_provider_meter`` is read on each call too, and
+    meters every call to a stored provider where it gives one.
     """
 
     def build(session: AsyncSession | None, uow: UnitOfWork | None) -> MemoryBackendChooser:
@@ -537,8 +541,9 @@ def _memory_backend_resolver_factory(
 
         if memory_providers is None or memory_provider_types is None:
             return BuiltinMemoryBackendResolver(builtin())
+        meter = memory_provider_meter() if memory_provider_meter is not None else None
         return ProviderMemoryBackendResolver(
-            memory_providers(uow), MemoryBackendFactory(memory_provider_types()), builtin
+            memory_providers(uow), MemoryBackendFactory(memory_provider_types(), meter), builtin
         )
 
     return build
@@ -587,6 +592,7 @@ def build_container(
     memory_service: MemoryServiceBuilder | None = None,
     memory_providers: MemoryProviderServiceBuilder | None = None,
     memory_provider_types: MemoryProviderTypesSource | None = None,
+    memory_provider_meter: MemoryProviderMeterSource | None = None,
 ) -> Container:
     """Build the composition-root container for this deployment.
 
@@ -600,7 +606,8 @@ def build_container(
     builds the service the model provider adapter serves hosted inference from,
     ``memory_service`` the one Otari's own memory backend runs on, and
     ``memory_providers`` the one that reads which provider each workspace chose,
-    over the provider types ``memory_provider_types`` gives, for the same reason.
+    over the provider types ``memory_provider_types`` gives, for the same reason;
+    ``memory_provider_meter`` gives where calls to those providers are metered.
 
     Raises:
         BootstrapError: If the selector is present but blank, or names a
@@ -681,7 +688,9 @@ def build_container(
     # Where a workspace's agent memory is kept: the base answers Otari's own
     # memory for every workspace. A deployment that connects other memory
     # services binds a resolver that answers by the workspace's choice.
-    resolver = _memory_backend_resolver_factory(memory_service, memory_providers, memory_provider_types)
+    resolver = _memory_backend_resolver_factory(
+        memory_service, memory_providers, memory_provider_types, memory_provider_meter
+    )
     container.bind_with_unit_of_work(MemoryBackendResolver, resolver)
     container.bind_with_unit_of_work(MemoryBackendChooser, resolver)
     if config is not None:
