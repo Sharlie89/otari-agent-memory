@@ -4,6 +4,7 @@ import {
   FiBox,
   FiCode,
   FiCpu,
+  FiDatabase,
   FiDollarSign,
   FiGlobe,
   FiGrid,
@@ -289,6 +290,16 @@ const DEPLOYMENT_SECTIONS = [
         surface: "agent_recommenders",
         operatorOnly: "unlisted",
         icon: FiShuffle,
+      },
+      // Other companies' memory services organizations may choose in place of
+      // Otari's own memory. Unlisted like Subagent router: its API refuses a
+      // non-operator with the same 404. Served with memory itself.
+      {
+        to: "/admin/memory-providers",
+        label: "Memory providers",
+        surface: "memory",
+        operatorOnly: "unlisted",
+        icon: FiDatabase,
       },
       // Every budget on the deployment, a tenant's included, and who is on
       // each. Not the organization rail's Spend & budgets, which is the

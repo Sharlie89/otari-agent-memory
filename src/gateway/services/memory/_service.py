@@ -5,8 +5,9 @@ a transaction open: each use case reads in one block, calls its model, and
 writes in another.
 """
 
+import dataclasses
 import uuid
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import ClassVar, Literal, Protocol
@@ -135,6 +136,18 @@ class WorkspaceManagers(Protocol):
     async def require_organization_manager(self, user: User) -> uuid.UUID:
         """The caller's active organization, unless they are not one of its owners or admins."""
         ...
+
+
+class SwitchGate(Protocol):
+    """Refuses a change to a switch the workspace's memory provider does not take, in the caller's block."""
+
+    async def check_switches(
+        self,
+        organization_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        before: Mapping[str, object],
+        after: Mapping[str, object],
+    ) -> None: ...
 
 
 class MemoryMeter(Protocol):
@@ -367,9 +380,12 @@ class MemoryService:
         recall_vectors: RecallVectors | None = None,
         ranking: MemoryRankingPort | None = None,
         guardrails: MemoryGuardrails | None = None,
+        switch_gate: SwitchGate | None = None,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._uow = uow
+        # Which switches the workspace's provider takes; None checks none, for a service no manager calls.
+        self._switch_gate = switch_gate
         self._repos = repos
         self._store = EntryStore(repos, keys)
         self._models = models
@@ -821,6 +837,11 @@ class MemoryService:
         organization_id = await self._managers_or_fail().require_manager(user, workspace_id)
         async with self._uow:
             current = await self._repos.settings.of_workspace(workspace_id)
+            if self._switch_gate is not None:
+                before = _stored_switches(current) if current is not None else dataclasses.asdict(_DEFAULT_SWITCHES)
+                await self._switch_gate.check_switches(
+                    organization_id, workspace_id, before, dataclasses.asdict(change)
+                )
             await self._repos.settings.put(
                 workspace_id,
                 organization_id=organization_id,
@@ -1653,6 +1674,21 @@ class MemoryService:
                 await self._meter.record(workspace_id, api_key_id, use)
         except DATABASE_ERRORS as exc:
             logger.warning("A memory model call could not be recorded as usage: %s", describe_database_error(exc))
+
+
+_DEFAULT_SWITCHES = SwitchChange(
+    enabled=False,
+    workspace_scope_enabled=False,
+    write_policy="review",
+    offer_to_every_request=False,
+    hide_external=False,
+    retention_days=None,
+)
+
+
+def _stored_switches(row: MemoryWorkspaceSettings) -> dict[str, object]:
+    """A stored row's switches, as a :class:`SwitchChange` names them."""
+    return {switch.name: getattr(row, switch.name) for switch in dataclasses.fields(SwitchChange)}
 
 
 def guarded_decision(decision: Decision, alike: Sequence[float]) -> Decision:

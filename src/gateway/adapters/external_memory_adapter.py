@@ -19,6 +19,8 @@ import uuid
 from collections.abc import Awaitable, Mapping, Sequence
 from typing import Any, TypeVar
 
+import httpx
+
 import any_memory
 from any_memory import AnyMemory, AnyMemoryError
 from gateway.log_config import logger
@@ -212,6 +214,8 @@ def build_external_memory_backend(
     base_url: str,
     credential: str | None,
     settings: Mapping[str, Any],
+    *,
+    client: httpx.AsyncClient | None = None,
 ) -> ExternalMemoryBackend:
     """Build the backend for one stored connection.
 
@@ -222,6 +226,8 @@ def build_external_memory_backend(
     and the provider's own (EverOS: ``app_id``, ``workspace_owner``,
     ``search_method``). A name nothing takes raises ``ValueError``, so a mistake
     fails when the connection is saved rather than at the first call.
+    ``client`` is an ``httpx.AsyncClient`` the caller owns and shares, which the
+    backend sends through and never closes; None opens one of its own.
 
     Raises:
         ValueError: unknown provider type, or an unusable setting or URL.
@@ -246,6 +252,7 @@ def build_external_memory_backend(
             api_key=credential or None,
             timeout=float(timeout),
             capabilities=None if names is None else [any_memory.Capability(str(name)) for name in names],
+            client=client,
             **provider_settings,
         )
     except AnyMemoryError as exc:

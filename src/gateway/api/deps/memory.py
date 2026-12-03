@@ -16,7 +16,7 @@ from starlette.datastructures import State
 from gateway.api.deps._base import ContainerDep, get_config, get_container, get_unit_of_work
 from gateway.api.deps.auth import extract_credential_token, verify_api_key
 from gateway.api.deps.traces import _person, is_workspace_member
-from gateway.container import Container
+from gateway.container import Container, memory_provider_types
 from gateway.core.config import GatewayConfig
 from gateway.core.database import get_db
 from gateway.core.unit_of_work import UnitOfWork
@@ -33,6 +33,8 @@ from gateway.services.memory import (
     MemoryAccess,
     MemoryCaller,
     MemoryModels,
+    MemoryProviderService,
+    MemoryProviderTypes,
     MemoryService,
     MemoryToolAdmission,
     RecallVectors,
@@ -70,6 +72,7 @@ def build_memory_service(
     *,
     recall_vectors: RecallVectors | None = None,
     ranking: MemoryRankingPort | None = None,
+    provider_types: MemoryProviderTypes | None = None,
 ) -> MemoryService:
     """Build the memory service on a request's Unit of Work, or the consolidator's own.
 
@@ -77,11 +80,13 @@ def build_memory_service(
     ``db`` is the request's session, for the management checks; the consolidator has no caller to check.
     ``recall_vectors`` is the process's opened embeddings, for automatic recall and erasing what it holds.
     ``ranking`` is the memory service recall and search rank on; None ranks in this process.
+    ``provider_types`` lets a manager's switch change be checked against the workspace's memory provider.
     """
     managers = ManagerChecks(db, OrganizationService(db, membership_listener=None)) if db is not None else None
+    repos = MemoryRepositories.on(uow)
     return MemoryService(
         uow,
-        MemoryRepositories.on(uow),
+        repos,
         keys,
         MemoryModels(config, container.resolve(ModelProviderPort, db, uow=uow)),
         MemoryUsageMeter(uow),
@@ -91,7 +96,44 @@ def build_memory_service(
         recall_vectors=recall_vectors,
         ranking=ranking,
         guardrails=MemoryMandates(config),
+        switch_gate=MemoryProviderService(uow, repos, provider_types, None) if provider_types is not None else None,
     )
+
+
+def get_memory_provider_types(request: Request) -> MemoryProviderTypes:
+    """This app's memory provider types, the ones the container's resolver builds from too."""
+    return app_memory_provider_types(request.app.state)
+
+
+def app_memory_provider_types(state: State) -> MemoryProviderTypes:
+    """The memory provider types ``state`` holds, registered by the composition root on first use."""
+    types: MemoryProviderTypes | None = getattr(state, "memory_provider_types", None)
+    if types is None:
+        types = memory_provider_types()
+        state.memory_provider_types = types
+    return types
+
+
+def build_app_memory_provider_service(uow: UnitOfWork, state: State) -> MemoryProviderService:
+    """The provider service the container's resolver selects a workspace's provider with, on ``uow``."""
+    return build_memory_provider_service(uow, app_memory_provider_types(state))
+
+
+def build_memory_provider_service(
+    uow: UnitOfWork, types: MemoryProviderTypes, db: AsyncSession | None = None
+) -> MemoryProviderService:
+    """Build the memory provider service. ``db`` is the request's session, for the management checks."""
+    managers = ManagerChecks(db, OrganizationService(db, membership_listener=None)) if db is not None else None
+    return MemoryProviderService(uow, MemoryRepositories.on(uow), types, managers)
+
+
+def get_memory_provider_service(
+    uow: Annotated[UnitOfWork, Depends(get_unit_of_work)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    types: Annotated[MemoryProviderTypes, Depends(get_memory_provider_types)],
+) -> MemoryProviderService:
+    """The request's memory provider service."""
+    return build_memory_provider_service(uow, types, db)
 
 
 def get_memory_keys(request: Request) -> WorkspaceKeys:
@@ -171,9 +213,19 @@ def get_memory_service(
     container: ContainerDep,
     recall_vectors: Annotated[RecallVectors | None, Depends(get_recall_vectors)],
     ranking: Annotated[MemoryRankingPort | None, Depends(get_memory_ranking)],
+    provider_types: Annotated[MemoryProviderTypes, Depends(get_memory_provider_types)],
 ) -> MemoryService:
     """The request's memory service. The consolidator builds its own through ``build_memory_service``."""
-    return build_memory_service(uow, config, keys, container, db, recall_vectors=recall_vectors, ranking=ranking)
+    return build_memory_service(
+        uow,
+        config,
+        keys,
+        container,
+        db,
+        recall_vectors=recall_vectors,
+        ranking=ranking,
+        provider_types=provider_types,
+    )
 
 
 def get_memory_access(
@@ -263,4 +315,5 @@ def get_memory_tool_admission(
 
 MemoryServiceDep = Annotated[MemoryService, Depends(get_memory_service)]
 MemoryAccessDep = Annotated[MemoryAccess, Depends(get_memory_access)]
+MemoryProviderServiceDep = Annotated[MemoryProviderService, Depends(get_memory_provider_service)]
 MemoryCallerDep = Annotated[MemoryCaller, Depends(get_memory_caller)]

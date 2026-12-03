@@ -759,6 +759,39 @@ export type MemoryExperimentDifference = Schemas["DifferencePublic"]
 export type MemoryReviewQueue = Schemas["MemoryReviewQueuePublic"]
 export type HeldMemoryProposal = Schemas["HeldProposalPublic"]
 export type MemoryReviewReason = NonNullable<HeldMemoryProposal["reason"]>
+// Memory providers: the ones the operator connects, and the one each
+// organization and workspace uses; see `src/gateway/api/routes/memory_providers.py`.
+export type MemoryCapability = Schemas["MemoryCapability"]
+export type MemoryProvider = Schemas["MemoryProviderPublic"]
+export type MemoryProviders = Schemas["MemoryProvidersPublic"]
+export type MemoryProviderType = Schemas["MemoryProviderTypePublic"]
+export type MemoryProviderSettingField =
+  Schemas["MemoryProviderSettingFieldPublic"]
+export type CreateMemoryProviderRequest = Schemas["MemoryProviderCreate"]
+export type UpdateMemoryProviderRequest = Schemas["MemoryProviderUpdate"]
+export type MemoryProviderTest = Schemas["MemoryProviderTestPublic"]
+// What a change to the deployment's default or an organization's provider
+// moves, previewed before it is confirmed with `moves`.
+export type MemoryProviderImpact = Schemas["MemoryProviderImpactPublic"]
+export type MemoryProviderMoveGroup = Schemas["MemoryProviderMoveGroupPublic"]
+export type MemoryProviderMoves = NonNullable<
+  UpdateOrganizationMemoryProviderRequest["moves"]
+>
+export type EffectiveMemoryProvider = Schemas["EffectiveMemoryProviderPublic"]
+export type MemoryProviderOption = Schemas["MemoryProviderOptionPublic"]
+export type MemoryProviderLocality = NonNullable<
+  MemoryProviderOption["routing_locality"]
+>
+export type MemoryProviderUnavailableReason = NonNullable<
+  EffectiveMemoryProvider["unavailable_reason"]
+>
+export type OrganizationMemoryProvider =
+  Schemas["OrganizationMemoryProviderPublic"]
+export type UpdateOrganizationMemoryProviderRequest =
+  Schemas["OrganizationMemoryProviderUpdate"]
+export type WorkspaceMemoryProvider = Schemas["WorkspaceMemoryProviderPublic"]
+export type UpdateWorkspaceMemoryProviderRequest =
+  Schemas["WorkspaceMemoryProviderUpdate"]
 
 // The per-workspace web-search configuration over the deployment-wide backend;
 // see `src/gateway/services/tenancy/workspace_web_search_service.py`.

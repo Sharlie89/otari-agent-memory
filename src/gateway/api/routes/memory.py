@@ -35,6 +35,11 @@ from gateway.api.deps import (
     verify_memory_service_token,
 )
 from gateway.api.key_scopes import key_scope
+from gateway.api.routes.memory_providers import (
+    organization_provider_router,
+    provider_router,
+    workspace_provider_router,
+)
 from gateway.core.config import GatewayConfig
 from gateway.core.feature import CoreFeature
 from gateway.core.surface import Surface
@@ -470,9 +475,13 @@ FEATURE = CoreFeature(
     surface=Surface("memory"),
     enabled=lambda config: config.memory_enabled,
     routers=lambda config: (
-        (router, workspace_router, organization_router, engine_router)
-        if config.memory_engine
-        else (router, workspace_router, organization_router)
+        router,
+        workspace_router,
+        organization_router,
+        provider_router,
+        organization_provider_router,
+        workspace_provider_router,
+        *((engine_router,) if config.memory_engine else ()),
     ),
     worker=_consolidate,
 )

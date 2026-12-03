@@ -16,8 +16,11 @@ import {
   useSetWorkspaceMemory,
   useWorkspaceMemory,
 } from "@/shared/api/memory"
+import { useWorkspaceMemoryProvider } from "@/shared/api/memoryProviders"
 import { MemoryExperimentPanel } from "./MemoryExperimentPanel"
 import { MemoryReviewQueue } from "./MemoryReviewQueue"
+import { providerName } from "./memoryProviderLabels"
+import { WorkspaceMemoryProviderSection } from "./WorkspaceMemoryProviderSection"
 
 const MEMORY_LABEL = "Agent memory"
 const SHARED_LABEL = "Shared workspace memory"
@@ -31,6 +34,21 @@ const RERANK_LABEL = "Check relevance"
 const RELEVANCE_LABEL = "How relevant an entry must be"
 const SKIP_LABEL = "Skip the check when an entry is this alike"
 const MOST_LABEL = "Entries added at most"
+const FORGOTTEN_LABEL = "Keep a forgotten fact out for"
+const FORGOTTEN_OPTIONS = [30, 90, 180, 365].map((days) => ({
+  value: String(days),
+  label: `${days} days`,
+}))
+
+// The workspace's own number of days, even one set through the API that none of the presets names.
+function forgottenOptions(current: number) {
+  return FORGOTTEN_OPTIONS.some((option) => option.value === String(current))
+    ? FORGOTTEN_OPTIONS
+    : [
+        ...FORGOTTEN_OPTIONS,
+        { value: String(current), label: `${current} days` },
+      ]
+}
 
 const SIMILARITY_OPTIONS = [
   { value: "0.60", label: "Broad (0.60)" },
@@ -114,6 +132,7 @@ export function WorkspaceMemorySection({
   canManage: boolean
 }) {
   const memory = useWorkspaceMemory(workspaceId)
+  const provider = useWorkspaceMemoryProvider(workspaceId)
   const save = useSetWorkspaceMemory()
   const erase = useEraseWorkspaceMemory()
   const [pending, setPending] = useState<Pending>()
@@ -127,7 +146,14 @@ export function WorkspaceMemorySection({
   }
   const current = memory.data
   const locked = !canManage || save.isPending
-  const checksRelevance = current.recall_rerank && current.rerank_available
+  // A switch the workspace's provider does not take is left out rather than
+  // shown and refused. Until the provider is known, or where it cannot be read,
+  // every switch shows, as before providers could be chosen.
+  const takes = (switchName: string) =>
+    provider.data?.supported_switches[switchName] ?? true
+  const ranksItself = !takes("recall_min_similarity") || !takes("recall_rerank")
+  const checksRelevance =
+    current.recall_rerank && current.rerank_available && takes("recall_rerank")
   const change = (patch: Partial<UpdateWorkspaceMemoryRequest>) =>
     save.mutate({ workspaceId, body: { ...switches(current), ...patch } })
 
@@ -176,6 +202,13 @@ export function WorkspaceMemorySection({
           change its memory.
         </InfoBanner>
       )}
+      {provider.data ? (
+        <WorkspaceMemoryProviderSection
+          workspaceId={workspaceId}
+          current={provider.data}
+          canManage={canManage}
+        />
+      ) : null}
       <SettingsGroup
         title="Agent memory"
         description="One memory this workspace's agents share, whatever model they run on. Agents propose what they learn and a consolidator decides what is kept. Everything is stored encrypted, and nothing is read back without this deployment's key."
@@ -249,6 +282,22 @@ export function WorkspaceMemorySection({
           }
         />
         <SettingRow
+          label={FORGOTTEN_LABEL}
+          help="When a fact is forgotten, the same fact proposed again waits for an admin instead of coming straight back, for this long. Kept by Otari whatever the memory provider."
+          isNested
+          control={
+            <Select
+              label={FORGOTTEN_LABEL}
+              value={String(current.tombstone_days)}
+              onChange={(value) => change({ tombstone_days: Number(value) })}
+              options={forgottenOptions(current.tombstone_days)}
+              isDisabled={locked || !current.enabled}
+              shouldReserveMessage={false}
+              className="w-full"
+            />
+          }
+        />
+        <SettingRow
           label={AUTO_RECALL_LABEL}
           help="Before a request reaches its model, search memory for the member's newest message and add what is alike enough to it, with no tool call. Costs one embedding a message, and adds a few hundred tokens only where something is found. A request can decline with Otari-Memory: off."
           isNested
@@ -261,27 +310,36 @@ export function WorkspaceMemorySection({
             />
           }
         />
+        {current.auto_recall && ranksItself && provider.data ? (
+          <p className="text-caption">
+            {providerName(provider.data.effective)} decides how alike and how
+            relevant an entry must be to be recalled, so those settings are its
+            own.
+          </p>
+        ) : null}
         {current.auto_recall ? (
           <>
-            <SettingRow
-              label={RERANK_LABEL}
-              help={
-                current.rerank_available
-                  ? "Have this deployment's rerank model score the entries most alike to the message, and add only those it finds relevant to what is asked, not those that merely share a name with it. One rerank call a message; when it fails, recall goes by similarity."
-                  : "This deployment names no rerank model (memory_rerank_model), so recall goes by similarity alone."
-              }
-              isNested
-              control={
-                <Toggle
-                  isSelected={checksRelevance}
-                  onChange={(next) => change({ recall_rerank: next })}
-                  label={RERANK_LABEL}
-                  isDisabled={
-                    locked || !current.enabled || !current.rerank_available
-                  }
-                />
-              }
-            />
+            {takes("recall_rerank") ? (
+              <SettingRow
+                label={RERANK_LABEL}
+                help={
+                  current.rerank_available
+                    ? "Have this deployment's rerank model score the entries most alike to the message, and add only those it finds relevant to what is asked, not those that merely share a name with it. One rerank call a message; when it fails, recall goes by similarity."
+                    : "This deployment names no rerank model (memory_rerank_model), so recall goes by similarity alone."
+                }
+                isNested
+                control={
+                  <Toggle
+                    isSelected={checksRelevance}
+                    onChange={(next) => change({ recall_rerank: next })}
+                    label={RERANK_LABEL}
+                    isDisabled={
+                      locked || !current.enabled || !current.rerank_available
+                    }
+                  />
+                }
+              />
+            ) : null}
             <div className="flex flex-col gap-2 md:flex-row">
               {checksRelevance ? (
                 <Select
@@ -309,7 +367,7 @@ export function WorkspaceMemorySection({
                   isDisabled={locked || !current.enabled}
                 />
               ) : null}
-              {checksRelevance ? (
+              {!takes("recall_min_similarity") ? null : checksRelevance ? (
                 <Select
                   label={RELEVANCE_LABEL}
                   value={current.recall_min_relevance.toFixed(2)}
@@ -351,40 +409,42 @@ export function WorkspaceMemorySection({
             </div>
           </>
         ) : null}
-        <div className="flex flex-col gap-2 md:flex-row md:items-end">
-          <Field
-            label={RETENTION_LABEL}
-            value={retention}
-            onChange={setRetentionDraft}
-            inputMode="numeric"
-            placeholder={String(current.deployment_retention_days)}
-            description={`An entry nobody uses for this long is deleted. Empty keeps this deployment's ${current.deployment_retention_days} days.`}
-            isDisabled={!canManage}
-            isInvalid={retentionInvalid}
-            errorMessage="Between 1 and 3650 days."
-          />
-          <Button
-            variant="primary"
-            className="min-h-11 md:min-h-9 shrink-0"
-            isDisabled={
-              locked || retentionInvalid || retentionDraft === undefined
-            }
-            onPress={() =>
-              save.mutate(
-                {
-                  workspaceId,
-                  body: {
-                    ...switches(current),
-                    retention_days: retentionValue,
+        {takes("retention_days") ? (
+          <div className="flex flex-col gap-2 md:flex-row md:items-end">
+            <Field
+              label={RETENTION_LABEL}
+              value={retention}
+              onChange={setRetentionDraft}
+              inputMode="numeric"
+              placeholder={String(current.deployment_retention_days)}
+              description={`An entry nobody uses for this long is deleted. Empty keeps this deployment's ${current.deployment_retention_days} days.`}
+              isDisabled={!canManage}
+              isInvalid={retentionInvalid}
+              errorMessage="Between 1 and 3650 days."
+            />
+            <Button
+              variant="primary"
+              className="min-h-11 md:min-h-9 shrink-0"
+              isDisabled={
+                locked || retentionInvalid || retentionDraft === undefined
+              }
+              onPress={() =>
+                save.mutate(
+                  {
+                    workspaceId,
+                    body: {
+                      ...switches(current),
+                      retention_days: retentionValue,
+                    },
                   },
-                },
-                { onSuccess: () => setRetentionDraft(undefined) },
-              )
-            }
-          >
-            Save
-          </Button>
-        </div>
+                  { onSuccess: () => setRetentionDraft(undefined) },
+                )
+              }
+            >
+              Save
+            </Button>
+          </div>
+        ) : null}
       </SettingsGroup>
       <p className="text-caption">{holdings(current)}</p>
       <MemoryReviewQueue workspaceId={workspaceId} canManage={canManage} />

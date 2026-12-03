@@ -29,6 +29,7 @@ from sqlalchemy import (
     false,
     func,
     text,
+    true,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -44,6 +45,10 @@ MemoryProposalState = Literal["pending", "review"]
 # Why the consolidator left a proposal for an admin: the workspace's review policy, a contradiction with an entry,
 # an agent's change to an entry an admin reviewed, a block mandate that flagged it, a model or a mandate that could
 # not run, pass after pass, a fact the workspace forgot, or evidence older than the entry it would replace.
+# Which memory provider a level uses: what the level above it uses, Otari's own memory, or a stored provider.
+MemoryProviderMode = Literal["inherit", "builtin", "external"]
+# Where a memory provider keeps what it is given, as the operator declares it; routing's vocabulary.
+MemoryProviderLocality = Literal["local", "private", "cloud"]
 MemoryReviewReason = Literal[
     "policy",
     "conflict",
@@ -63,6 +68,8 @@ MEMORY_SIGNAL_KINDS: Final = get_args(MemorySignalKind)
 MEMORY_WRITE_POLICIES: Final = get_args(MemoryWritePolicy)
 MEMORY_PROPOSAL_STATES: Final = get_args(MemoryProposalState)
 MEMORY_REVIEW_REASONS: Final = get_args(MemoryReviewReason)
+MEMORY_PROVIDER_MODES: Final = get_args(MemoryProviderMode)
+MEMORY_PROVIDER_LOCALITIES: Final = get_args(MemoryProviderLocality)
 
 # Who wrote a row and how: kept as it was, so provenance outlives the key and the session.
 SOURCE_MAX_LENGTH: Final = 255
@@ -76,6 +83,58 @@ def _one_of(column: str, values: tuple[str, ...]) -> str:
 
 # A member entry belongs to one member, and only a member entry has an owner.
 _OWNER_MATCHES_SCOPE = "(scope = 'member') = (owner_user_id IS NOT NULL)"
+# A level names a stored provider exactly when it chose one.
+_PROVIDER_MATCHES_MODE = "(provider_mode = 'external') = (provider_id IS NOT NULL)"
+
+# Unique over the default provider, so a second one cannot be. Named so the repository can tell this refusal apart.
+MEMORY_PROVIDER_DEFAULT_INDEX = "uq_memory_providers_default"
+MEMORY_PROVIDER_NAME_MAX_LENGTH: Final = 64
+MEMORY_PROVIDER_TYPE_MAX_LENGTH: Final = 32
+
+
+class MemoryProvider(Base):
+    """Another company's memory service the deployment connected, which organizations and workspaces may choose.
+
+    Otari's own memory is always there and is no row. The key is stored encrypted (``secret_box``) and read back
+    in one place, when the provider is selected for a call. ``capabilities`` is what the provider declared when it
+    was last asked; until it answers, the type's defaults.
+    """
+
+    __tablename__ = "memory_providers"
+    __table_args__ = (
+        CheckConstraint(
+            _one_of("routing_locality", MEMORY_PROVIDER_LOCALITIES), name="check_memory_providers_locality"
+        ),
+        Index(
+            MEMORY_PROVIDER_DEFAULT_INDEX,
+            "is_default",
+            unique=True,
+            # Both dialects, or SQLite builds a full unique index and admits one row that is not the default.
+            sqlite_where=text("is_default"),
+            postgresql_where=text("is_default"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    name: Mapped[str] = mapped_column(String(MEMORY_PROVIDER_NAME_MAX_LENGTH), unique=True)
+    # The registered provider type that builds its backend, such as ``everos``; fixed once stored.
+    type: Mapped[str] = mapped_column(String(MEMORY_PROVIDER_TYPE_MAX_LENGTH))
+    api_base: Mapped[str | None] = mapped_column(String(1024))
+    encrypted_api_key: Mapped[str | None] = mapped_column(Text)
+    api_key_last4: Mapped[str | None] = mapped_column(String(4))
+    routing_locality: Mapped[MemoryProviderLocality] = mapped_column(String(16))
+    enabled: Mapped[bool] = mapped_column(default=True, server_default=true())
+    # What every level that inherits uses; with none, Otari's own memory.
+    is_default: Mapped[bool] = mapped_column(default=False, server_default=false())
+    capabilities: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")
+    # When the provider last answered with its capabilities; None while it never has.
+    capabilities_checked_at: Mapped[datetime | None] = mapped_column(UtcDateTime())
+    created_at: Mapped[datetime] = mapped_column(
+        UtcDateTime(), default=lambda: datetime.now(UTC), server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        UtcDateTime(), default=lambda: datetime.now(UTC), server_default=func.now(), onupdate=lambda: datetime.now(UTC)
+    )
 
 
 class MemoryKey(Base):
@@ -317,11 +376,27 @@ class MemoryOrganizationSettings(Base):
     """
 
     __tablename__ = "memory_organization_settings"
+    __table_args__ = (
+        CheckConstraint(
+            _one_of("provider_mode", MEMORY_PROVIDER_MODES), name="check_memory_organization_settings_provider_mode"
+        ),
+        CheckConstraint(_PROVIDER_MATCHES_MODE, name="check_memory_organization_settings_provider"),
+    )
 
     organization_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("organization.id", ondelete="CASCADE"), primary_key=True
     )
     enabled: Mapped[bool] = mapped_column(default=False, server_default=false())
+    # The provider the organization's workspaces use; ``inherit`` is the deployment's default.
+    provider_mode: Mapped[MemoryProviderMode] = mapped_column(String(16), default="inherit", server_default="inherit")
+    # Restricted, not cascaded: a provider some level chose is not removed from under it.
+    provider_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("memory_providers.id", ondelete="RESTRICT"), index=True
+    )
+    # Whether a workspace may choose a provider of its own among those the organization allows.
+    workspaces_choose_provider: Mapped[bool] = mapped_column(default=False, server_default=false())
+    # The localities a provider must declare to serve the organization; None allows every one.
+    allowed_localities: Mapped[list[str] | None] = mapped_column(JSON)
     updated_at: Mapped[datetime] = mapped_column(
         UtcDateTime(), default=lambda: datetime.now(UTC), server_default=func.now(), onupdate=lambda: datetime.now(UTC)
     )
@@ -343,6 +418,8 @@ class MemoryWorkspaceSettings(Base):
         ),
         CheckConstraint("experiment_holdout_percent BETWEEN 0 AND 50", name="check_memory_settings_experiment_holdout"),
         CheckConstraint("tombstone_days BETWEEN 1 AND 3650", name="check_memory_settings_tombstone_days"),
+        CheckConstraint(_one_of("provider_mode", MEMORY_PROVIDER_MODES), name="check_memory_settings_provider_mode"),
+        CheckConstraint(_PROVIDER_MATCHES_MODE, name="check_memory_settings_provider"),
     )
 
     workspace_id: Mapped[uuid.UUID] = mapped_column(
@@ -382,6 +459,16 @@ class MemoryWorkspaceSettings(Base):
     experiment_ended_at: Mapped[datetime | None] = mapped_column(UtcDateTime())
     # Days a forgotten entry's tombstone keeps the same fact from coming back unreviewed.
     tombstone_days: Mapped[int] = mapped_column(default=90, server_default="90")
+    # The workspace's own provider, chosen where its organization lets it; ``inherit`` is the organization's.
+    provider_mode: Mapped[MemoryProviderMode] = mapped_column(String(16), default="inherit", server_default="inherit")
+    provider_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("memory_providers.id", ondelete="RESTRICT"), index=True
+    )
+    # Each stored provider's own settings as the workspace chose them, by provider id; None is none chosen.
+    provider_settings: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    # Kept on its provider when a change above it would have moved it: the choice holds whether or not the
+    # organization lets workspaces choose, until the workspace's managers choose again.
+    provider_pinned: Mapped[bool] = mapped_column(default=False, server_default=false())
     updated_at: Mapped[datetime] = mapped_column(
         UtcDateTime(), default=lambda: datetime.now(UTC), server_default=func.now(), onupdate=lambda: datetime.now(UTC)
     )

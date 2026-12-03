@@ -295,6 +295,18 @@ which `ContentKeyPort` makes and opens, so nothing an agent wrote is readable at
 rest. On PostgreSQL its tables are under forced row-level security keyed on the
 workspace, beside each repository's own filter. It depends on no other domain.
 
+Which memory provider keeps a workspace's memory is memory's too, with
+`MemoryProviderService` as the service for it: the providers an operator
+connects (the `memory_providers` table, its keys encrypted under
+`OTARI_SECRET_KEY`), each organization's and workspace's choice among them (on
+their settings rows), and the one resolution of those choices
+(`services/memory/_provider_resolution.py`, pure). It selects a workspace's
+provider for the request path, which builds the provider's
+`ports/memory_backend_port.py` backend through `MemoryBackendFactory`, from the
+provider types the composition root registers (`everos` and `otari-protocol`,
+in `adapters/memory_provider_types_adapter.py`), behind the core
+`MemoryBackendResolver`. Otari's own memory is no row and needs no type.
+
 ### inference
 
 The request path (the completion dialects, the pass-through endpoints, batches,

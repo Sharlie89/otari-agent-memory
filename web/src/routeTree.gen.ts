@@ -35,6 +35,7 @@ import { Route as AdminAccountsRouteImport } from './routes/admin.accounts'
 import { Route as AdminBudgetsRouteImport } from './routes/admin.budgets'
 import { Route as AdminCodeExecutionRouteImport } from './routes/admin.code-execution'
 import { Route as AdminHostedProvidersRouteImport } from './routes/admin.hosted-providers'
+import { Route as AdminMemoryProvidersRouteImport } from './routes/admin.memory-providers'
 import { Route as AdminRecommenderRouteImport } from './routes/admin.recommender'
 import { Route as AdminWebSearchRouteImport } from './routes/admin.web-search'
 import { Route as McpConnectionsCallbackRouteImport } from './routes/mcp-connections.callback'
@@ -194,6 +195,11 @@ const AdminCodeExecutionRoute = AdminCodeExecutionRouteImport.update({
 const AdminHostedProvidersRoute = AdminHostedProvidersRouteImport.update({
   id: '/admin/hosted-providers',
   path: '/admin/hosted-providers',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AdminMemoryProvidersRoute = AdminMemoryProvidersRouteImport.update({
+  id: '/admin/memory-providers',
+  path: '/admin/memory-providers',
   getParentRoute: () => rootRouteImport,
 } as any)
 const AdminRecommenderRoute = AdminRecommenderRouteImport.update({
@@ -382,6 +388,7 @@ export interface FileRoutesByFullPath {
   '/admin/budgets': typeof AdminBudgetsRoute
   '/admin/code-execution': typeof AdminCodeExecutionRoute
   '/admin/hosted-providers': typeof AdminHostedProvidersRouteWithChildren
+  '/admin/memory-providers': typeof AdminMemoryProvidersRoute
   '/admin/recommender': typeof AdminRecommenderRoute
   '/admin/web-search': typeof AdminWebSearchRoute
   '/mcp-connections/callback': typeof McpConnectionsCallbackRoute
@@ -433,6 +440,7 @@ export interface FileRoutesByTo {
   '/admin/accounts': typeof AdminAccountsRoute
   '/admin/budgets': typeof AdminBudgetsRoute
   '/admin/code-execution': typeof AdminCodeExecutionRoute
+  '/admin/memory-providers': typeof AdminMemoryProvidersRoute
   '/admin/recommender': typeof AdminRecommenderRoute
   '/admin/web-search': typeof AdminWebSearchRoute
   '/mcp-connections/callback': typeof McpConnectionsCallbackRoute
@@ -492,6 +500,7 @@ export interface FileRoutesById {
   '/admin/budgets': typeof AdminBudgetsRoute
   '/admin/code-execution': typeof AdminCodeExecutionRoute
   '/admin/hosted-providers': typeof AdminHostedProvidersRouteWithChildren
+  '/admin/memory-providers': typeof AdminMemoryProvidersRoute
   '/admin/recommender': typeof AdminRecommenderRoute
   '/admin/web-search': typeof AdminWebSearchRoute
   '/mcp-connections/callback': typeof McpConnectionsCallbackRoute
@@ -553,6 +562,7 @@ export interface FileRouteTypes {
     | '/admin/budgets'
     | '/admin/code-execution'
     | '/admin/hosted-providers'
+    | '/admin/memory-providers'
     | '/admin/recommender'
     | '/admin/web-search'
     | '/mcp-connections/callback'
@@ -604,6 +614,7 @@ export interface FileRouteTypes {
     | '/admin/accounts'
     | '/admin/budgets'
     | '/admin/code-execution'
+    | '/admin/memory-providers'
     | '/admin/recommender'
     | '/admin/web-search'
     | '/mcp-connections/callback'
@@ -662,6 +673,7 @@ export interface FileRouteTypes {
     | '/admin/budgets'
     | '/admin/code-execution'
     | '/admin/hosted-providers'
+    | '/admin/memory-providers'
     | '/admin/recommender'
     | '/admin/web-search'
     | '/mcp-connections/callback'
@@ -719,6 +731,7 @@ export interface RootRouteChildren {
   AdminBudgetsRoute: typeof AdminBudgetsRoute
   AdminCodeExecutionRoute: typeof AdminCodeExecutionRoute
   AdminHostedProvidersRoute: typeof AdminHostedProvidersRouteWithChildren
+  AdminMemoryProvidersRoute: typeof AdminMemoryProvidersRoute
   AdminRecommenderRoute: typeof AdminRecommenderRoute
   AdminWebSearchRoute: typeof AdminWebSearchRoute
   McpConnectionsCallbackRoute: typeof McpConnectionsCallbackRoute
@@ -910,6 +923,13 @@ declare module '@tanstack/react-router' {
       path: '/admin/hosted-providers'
       fullPath: '/admin/hosted-providers'
       preLoaderRoute: typeof AdminHostedProvidersRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/admin/memory-providers': {
+      id: '/admin/memory-providers'
+      path: '/admin/memory-providers'
+      fullPath: '/admin/memory-providers'
+      preLoaderRoute: typeof AdminMemoryProvidersRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/admin/recommender': {
@@ -1286,6 +1306,7 @@ const rootRouteChildren: RootRouteChildren = {
   AdminBudgetsRoute: AdminBudgetsRoute,
   AdminCodeExecutionRoute: AdminCodeExecutionRoute,
   AdminHostedProvidersRoute: AdminHostedProvidersRouteWithChildren,
+  AdminMemoryProvidersRoute: AdminMemoryProvidersRoute,
   AdminRecommenderRoute: AdminRecommenderRoute,
   AdminWebSearchRoute: AdminWebSearchRoute,
   McpConnectionsCallbackRoute: McpConnectionsCallbackRoute,

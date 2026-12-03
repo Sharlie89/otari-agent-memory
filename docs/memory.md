@@ -60,6 +60,8 @@ under a data key of its workspace.
    | `experiment_holdout_percent` | Serve this share of sessions without memory, to [measure what it saves](#measure-what-memory-saves). `0`, the default, stops the experiment and keeps its results. |
 
    Every switch can be set from the workspace's **Memory** tab in the dashboard.
+   A few tune Otari's own memory and apply only where the workspace's
+   [memory provider](#choose-a-memory-provider) is Otari's own.
 
    `GET` on the same path shows the switches and how many entries the workspace
    holds. Turning memory off stops recall at once and deletes nothing; `DELETE`
@@ -616,8 +618,11 @@ only keeps the memory and finds it again. Nothing about the tools or automatic
 recall changes for an agent.
 
 A connection is a provider type (`otari-protocol` or `everos`), the service's
-base URL and, where it asks for one, a bearer credential. Saving or testing a
-connection asks the service what it supports, and Otari uses only that: a
+base URL and, where it asks for one, a bearer credential. An operator connects
+one, and each organization and workspace chooses it, as
+[Choose a memory provider](#choose-a-memory-provider) describes. Saving or testing a
+connection asks the service what it supports, Otari stores the answer, and uses
+only that, without asking again on a request: a
 provider that does not declare feedback is never sent a confirm or a flag, one
 that does not keep a member's own memory never receives a member-scope write,
 and the same goes for search filters. EverOS keeps members' memories and the
@@ -678,6 +683,155 @@ refuses the delete, Otari removes the tombstone again. Otari keeps these
 tombstones even for a provider that declares tombstones of its own, so that
 `tombstone_days` and the review queue work the same whichever service keeps the
 memory.
+
+## Choose a memory provider
+
+Otari's own memory is one memory provider, and every provider a deployment
+connects is another. Which one keeps a workspace's memory is chosen at three
+levels, and every memory call, a tool call, automatic recall or the approval of a
+held write, is served by the one the levels resolve to at that moment.
+
+Each level chooses in one place, and a level that does not choose inherits:
+
+| Level | Who chooses | Where | Chooses |
+| --- | --- | --- | --- |
+| Deployment | Its operators | **Memory providers** (`/api/v1/memory/providers`) | Which providers are connected, and which one, if any, is the default. With no default, the default is Otari's own memory. |
+| Organization | Its owners and admins | **Memory provider** on the organization's General page (`/api/v1/organizations/me/memory/provider`) | The deployment's default, Otari's own memory, or one connected provider; whether its workspaces may choose; and the localities a provider must keep memory in to serve it. |
+| Workspace | Its owners and admins, and the organization's | **Memory provider** on the workspace's Memory tab (`/api/v1/workspaces/{id}/memory/provider`) | Its organization's choice, or, where the organization lets workspaces choose, a provider the organization allows; and that provider's own settings. |
+
+The picker at each level names what inheriting gives today ("Deployment default
+(Otari memory)", "Organization's choice (Team memory)"), and shows each
+provider's locality.
+
+### Connect a provider
+
+An operator connects a provider on **Memory providers**, under Deployment:
+its type, a name, its address, its key, and where it keeps memory:
+
+```bash
+curl -X POST "$OTARI_URL/api/v1/memory/providers" \
+  -H "Authorization: Bearer $OTARI_MASTER_KEY" -H "Content-Type: application/json" \
+  -d '{"name": "Team memory", "type": "everos", "api_base": "https://memory.internal",
+       "api_key": "...", "routing_locality": "private", "is_default": false}'
+```
+
+- **The types are the build's.** The list answers with the provider types this
+  deployment can connect (`types`): `otari-protocol` and `everos`. A type it does
+  not list is refused, and no provider may be named `otari`, which is Otari's
+  own memory's name. A workspace on EverOS may choose its search method
+  (`search_method`) as its own setting.
+- **The key is stored encrypted** under `OTARI_SECRET_KEY`, as a hosted
+  provider's is, and never returned: the list shows its last four characters.
+  The address is checked as a hosted provider's is, and shown without any
+  credential in it.
+- **The locality is the operator's declaration**: `local` (beside the gateway),
+  `private` (a network the organization controls) or `cloud`. Organizations
+  restrict by it, so say where the provider really keeps memory. Otari's own
+  memory keeps it in the deployment's database and is never restricted.
+- **What a provider can do is asked of it.** Connecting it, changing its address
+  or key, and **Test connection** (`POST .../{id}/test`) ask the provider which
+  capabilities it declares, and store them. Until it answers, its type's
+  defaults are assumed and the page says so.
+- **One provider is the default at a time.** Every organization that inherits
+  uses it, so changing it moves workspaces and is confirmed first (see
+  [Changing a provider that others inherit](#changing-a-provider-that-others-inherit)).
+  On the page, it is the row's **Make default…** action.
+- **Switching a provider off** stops memory in every workspace that uses it, at
+  once. Nothing moves to another provider (see below). A provider that is the
+  default, or that an organization or workspace chose, cannot be removed until
+  nobody uses it; switch it off instead.
+
+### When the selected provider cannot serve
+
+A workspace whose provider is removed, switched off, of a type the build no
+longer includes, outside its organization's allowed localities, or whose stored
+key cannot be decrypted, has no memory until someone chooses another provider:
+automatic recall goes on without memory, and memory's tools answer that memory
+is unavailable. Otari never falls back to another provider on its own, because
+what the workspace holds stays with the provider that has it, and writing new
+memory elsewhere would split it in two and could send it somewhere the
+organization did not choose. The organization's page and the workspace's tab
+say which provider is selected and why it cannot serve.
+
+A workspace that chose a provider of its own while its organization later stops
+letting workspaces choose keeps its choice, which does nothing until the
+organization allows choosing again; the workspace's tab says so.
+
+Changing a workspace's provider erases nothing from the provider it leaves, and
+moves nothing to the one it goes to: what it holds stays where it was written.
+Erase the workspace's memory first where that is what is wanted.
+
+### Changing a provider that others inherit
+
+A new deployment default, or a new provider for an organization, moves every
+level that inherits it. What a workspace already holds stays with the provider
+it was written to, so a workspace that moves starts from an empty memory on the
+new one. Neither change is applied silently:
+
+1. **See the impact.** The dashboard shows it before applying the change, and
+   the API answers it without changing anything:
+
+   ```bash
+   # A new deployment default (null: Otari's own memory)
+   curl -X POST "$OTARI_URL/api/v1/memory/providers/default/impact" \
+     -H "Authorization: Bearer $OTARI_MASTER_KEY" -H "Content-Type: application/json" \
+     -d '{"provider_id": "'$PROVIDER_ID'"}'
+   # A new provider for the caller's organization
+   curl -X POST "$OTARI_URL/api/v1/organizations/me/memory/provider/impact" \
+     -H "Authorization: Bearer $OTARI_MASTER_KEY" -H "Content-Type: application/json" \
+     -d '{"mode": "external", "provider_id": "'$PROVIDER_ID'"}'
+   ```
+
+   It counts the organizations and the workspaces that would switch provider,
+   and how many of them already hold memory, by where they move from and to. A
+   workspace counts once it has set up memory. On Otari's own memory it holds
+   memory once it has an entry; on another provider, which alone knows what it
+   keeps, while its memory is on.
+
+2. **Confirm how to apply it.** The change itself (`PATCH
+   .../memory/providers/{id}` with `is_default`, or `PUT
+   .../organizations/me/memory/provider`) is refused with 409 while it would
+   move anything and says nothing of how. Send `moves`:
+
+   | `moves` | What happens |
+   | --- | --- |
+   | `all` | Every workspace moves. |
+   | `keep_existing` | Only the workspaces holding no memory yet move. Each one holding memory is pinned to the provider it uses now. |
+
+   The dashboard's confirmation offers the same two, and proposes keeping the
+   workspaces that hold memory wherever there is one.
+
+A pinned workspace keeps its provider even where its organization lets no
+workspace choose, and its Memory tab says why. Its managers end the pin by
+choosing again: **Organization's choice** moves it to the organization's
+provider.
+
+Switching a provider off, or narrowing an organization's localities, moves
+nothing: it stops memory where that provider was selected, and the impact
+counts those workspaces as stopping.
+
+### Switches that depend on the provider
+
+Most of a workspace's switches are Otari's, whatever the provider: memory on,
+the shared scope, review, offering memory to every request, leaving outside
+content out, how long a forgotten fact stays out (`tombstone_days`: Otari keeps
+the tombstones for every provider), automatic recall and how many entries it
+adds, and the savings experiment. The rest tune Otari's own ranking and
+retention, so only Otari's own memory takes them: `retention_days`,
+`recall_min_similarity`, `recall_rerank`, `recall_min_relevance` and
+`recall_rerank_skip_similarity`.
+
+The workspace's Memory tab leaves out the switches its provider does not take,
+and `GET .../memory/provider` lists them as `supported_switches`. A `PUT` on the
+workspace's switches that changes one its provider does not take is refused with
+422; sending it back unchanged is fine, so a client can send every switch as it
+read them.
+
+A connected provider's type may declare settings of its own, such as how many
+results to return. The workspace's Memory tab shows them under its provider, and
+`PUT .../memory/provider` takes them as `settings`; each is checked against what
+the type declared, and one left out keeps its default. Otari hands them to the
+provider with each call.
 
 ## Settings
 

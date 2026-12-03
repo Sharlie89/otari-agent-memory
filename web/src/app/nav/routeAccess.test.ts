@@ -157,6 +157,7 @@ const TABLE: readonly [string, readonly Access[]][] = [
   ["/admin/accounts", [o, x, x, x, x, x]],
   ["/admin/hosted-providers", [o, x, x, x, x, x]],
   ["/admin/recommender", [o, x, x, x, x, x]],
+  ["/admin/memory-providers", [o, x, x, x, x, x]],
   ["/admin/budgets", [o, x, x, x, x, x]],
   ["/admin/web-search", [o, x, x, x, x, x]],
   ["/admin/code-execution", [o, x, x, x, x, x]],

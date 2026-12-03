@@ -3202,6 +3202,101 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/memory/providers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Memory Providers
+         * @description List the connected memory providers, and the provider types this deployment can connect.
+         */
+        get: operations["memory-providers-list_memory_providers"];
+        put?: never;
+        /**
+         * Create Memory Provider
+         * @description Connect a memory provider, and ask it what it can do.
+         *
+         *     One that does not answer is stored with its type's default capabilities until a connection test succeeds.
+         */
+        post: operations["memory-providers-create_memory_provider"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/memory/providers/default/impact": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview Memory Provider Default
+         * @description What making a provider the deployment's default, or Otari's own memory where null, would do. Changes nothing.
+         *
+         *     Counts the organizations and workspaces that would switch provider, and how many already hold memory.
+         */
+        post: operations["memory-providers-preview_memory_provider_default"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/memory/providers/{provider_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete Memory Provider
+         * @description Remove a memory provider and its key, once nobody chose it and it is not the default.
+         */
+        delete: operations["memory-providers-delete_memory_provider"];
+        options?: never;
+        head?: never;
+        /**
+         * Update Memory Provider
+         * @description Change a memory provider, switch it off, or make it the default.
+         *
+         *     An omitted field keeps its stored value, the key included while the address stays the same. Switching it
+         *     off leaves the workspaces that use it with no memory until they choose another; nothing moves.
+         */
+        patch: operations["memory-providers-update_memory_provider"];
+        trace?: never;
+    };
+    "/api/v1/memory/providers/{provider_id}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Test Memory Provider
+         * @description Ask a memory provider what it can do, and store the capabilities it declares.
+         */
+        post: operations["memory-providers-test_memory_provider"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/messages": {
         parameters: {
             query?: never;
@@ -4491,6 +4586,52 @@ export interface paths {
          */
         put: operations["memory-set_organization_memory"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/me/memory/provider": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Organization Memory Provider
+         * @description The memory provider the caller's organization uses, and what its workspaces may choose. Owners and admins.
+         */
+        get: operations["memory-get_organization_memory_provider"];
+        /**
+         * Set Organization Memory Provider
+         * @description Choose the memory provider the organization's workspaces use, and how far they may choose for themselves.
+         *
+         *     A workspace's memory stays where it was written: a new provider starts from what it holds.
+         */
+        put: operations["memory-set_organization_memory_provider"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/me/memory/provider/impact": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview Organization Memory Provider
+         * @description What a change to the organization's memory provider would do to its workspaces. Changes nothing.
+         */
+        post: operations["memory-preview_organization_memory_provider"];
         delete?: never;
         options?: never;
         head?: never;
@@ -9245,6 +9386,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workspaces/{workspace_id}/memory/provider": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Workspace Memory Provider
+         * @description The memory provider the workspace runs on, what it may choose among, and which switches it takes.
+         *
+         *     An organization owner/admin, or this workspace's.
+         */
+        get: operations["memory-get_workspace_memory_provider"];
+        /**
+         * Set Workspace Memory Provider
+         * @description Choose the workspace's memory provider, or inherit its organization's, and set that provider's settings.
+         */
+        put: operations["memory-set_workspace_memory_provider"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workspaces/{workspace_id}/memory/review": {
         parameters: {
             query?: never;
@@ -13688,6 +13855,49 @@ export interface components {
             selector: string;
         };
         /**
+         * EffectiveMemoryProviderPublic
+         * @description The provider a level ends up on, which level chose it, and why it cannot serve, where it cannot.
+         */
+        EffectiveMemoryProviderPublic: {
+            /** Available */
+            available: boolean;
+            /** Capabilities */
+            capabilities: components["schemas"]["MemoryCapability"][];
+            /**
+             * Kind
+             * @description builtin: Otari's own memory; external: a connected provider.
+             * @enum {string}
+             */
+            kind: "builtin" | "external";
+            /** Name */
+            name: string;
+            /** Provider Id */
+            provider_id: string | null;
+            /**
+             * Routing Locality
+             * @description Null for Otari's own memory.
+             */
+            routing_locality: ("local" | "private" | "cloud") | null;
+            /**
+             * Source
+             * @description The level whose choice this is.
+             * @enum {string}
+             */
+            source: "deployment" | "organization" | "workspace";
+            /** Type */
+            type: string | null;
+            /**
+             * Unavailable Reason
+             * @description Why memory is off while this provider is selected. Nothing moves to another provider.
+             */
+            unavailable_reason: ("provider_removed" | "provider_disabled" | "locality_not_allowed" | "type_not_installed" | "credential_unreadable" | "not_allowed") | null;
+            /**
+             * Workspace Choice Ignored
+             * @description The workspace chose its own provider, and its organization no longer lets it.
+             */
+            workspace_choice_ignored: boolean;
+        };
+        /**
          * EmbeddedResource
          * @description The contents of a resource, embedded into a prompt or tool call result.
          *
@@ -17439,6 +17649,12 @@ export interface components {
             output_tokens: number;
         };
         /**
+         * MemoryCapability
+         * @description What a backend can do beyond recall, search, get, add, forget and erase, which every backend must.
+         * @enum {string}
+         */
+        MemoryCapability: "member_scope" | "feedback" | "history" | "search_filters" | "review" | "tombstones" | "consolidation";
+        /**
          * MemoryExperimentPublic
          * @description What memory saves a workspace: sessions served without it against sessions served with it.
          *
@@ -17491,6 +17707,321 @@ export interface components {
              * Format: uuid
              */
             workspace_id: string;
+        };
+        /**
+         * MemoryProviderCreate
+         * @description Connect a memory provider. Its capabilities are asked of it, not declared here.
+         */
+        MemoryProviderCreate: {
+            /** Api Base */
+            api_base?: string | null;
+            /** Api Key */
+            api_key?: string | null;
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled: boolean;
+            /**
+             * Is Default
+             * @description Make it what every inheriting organization uses.
+             * @default false
+             */
+            is_default: boolean;
+            /**
+             * Moves
+             * @description Confirms a change that moves workspaces to another memory provider: all moves every one; keep_existing moves only those holding no memory yet and pins the others to the provider they use now. Required, after previewing the impact, whenever the change moves any; ignored otherwise.
+             */
+            moves?: ("all" | "keep_existing") | null;
+            /** Name */
+            name: string;
+            /**
+             * Routing Locality
+             * @enum {string}
+             */
+            routing_locality: "local" | "private" | "cloud";
+            /** Type */
+            type: string;
+        };
+        /**
+         * MemoryProviderDefaultImpactRequest
+         * @description The deployment default a preview asks about: a connected provider, or null for Otari's own memory.
+         */
+        MemoryProviderDefaultImpactRequest: {
+            /** Provider Id */
+            provider_id: string | null;
+        };
+        /**
+         * MemoryProviderImpactPublic
+         * @description What a change to the deployment's default or an organization's provider does to the workspaces below it.
+         *
+         *     Counts the workspaces that set up memory. One that holds memory keeps it with the provider it was written to;
+         *     applying the change with keep_existing pins those where they are.
+         */
+        MemoryProviderImpactPublic: {
+            /** Groups */
+            groups: components["schemas"]["MemoryProviderMoveGroupPublic"][];
+            /**
+             * Organizations
+             * @description Organizations whose provider, or some of whose workspaces', changes.
+             */
+            organizations: number;
+            /**
+             * Organizations With Memory
+             * @description Of those, the ones with a workspace that holds memory.
+             */
+            organizations_with_memory: number;
+            /**
+             * Requires Confirmation
+             * @description Whether applying the change needs moves set.
+             */
+            requires_confirmation: boolean;
+            /**
+             * Workspaces
+             * @description Workspaces that would switch to another provider.
+             */
+            workspaces: number;
+            /**
+             * Workspaces Stopping
+             * @description Workspaces whose memory would stop, on a provider that cannot serve.
+             */
+            workspaces_stopping: number;
+            /**
+             * Workspaces With Memory
+             * @description Of those, the ones that already hold memory.
+             */
+            workspaces_with_memory: number;
+        };
+        /**
+         * MemoryProviderMoveGroupPublic
+         * @description Workspaces a change moves from one provider to another, or whose memory it stops.
+         */
+        MemoryProviderMoveGroupPublic: {
+            /** From Name */
+            from_name: string;
+            /**
+             * From Provider Id
+             * @description Null for Otari's own memory.
+             */
+            from_provider_id: string | null;
+            /**
+             * Stops
+             * @description The provider they would be on cannot serve, so their memory stops.
+             */
+            stops: boolean;
+            /** To Name */
+            to_name: string;
+            /**
+             * To Provider Id
+             * @description Null for Otari's own memory.
+             */
+            to_provider_id: string | null;
+            /** Workspaces */
+            workspaces: number;
+            /** Workspaces With Memory */
+            workspaces_with_memory: number;
+        };
+        /**
+         * MemoryProviderOptionPublic
+         * @description A provider a level may choose, and whether its organization's localities allow it.
+         */
+        MemoryProviderOptionPublic: {
+            /** Allowed */
+            allowed: boolean;
+            /** Capabilities */
+            capabilities: components["schemas"]["MemoryCapability"][];
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "builtin" | "external";
+            /** Name */
+            name: string;
+            /** Provider Id */
+            provider_id: string | null;
+            /** Routing Locality */
+            routing_locality: ("local" | "private" | "cloud") | null;
+            /** Type */
+            type: string | null;
+        };
+        /**
+         * MemoryProviderPublic
+         * @description A memory provider the deployment connected. Its key is never returned, only its last four characters.
+         */
+        MemoryProviderPublic: {
+            /**
+             * Api Base
+             * @description Its address, with any credential in it left out.
+             */
+            api_base: string | null;
+            /** Api Key Last4 */
+            api_key_last4: string | null;
+            /**
+             * Capabilities
+             * @description What it declared it does beyond the basics.
+             */
+            capabilities: components["schemas"]["MemoryCapability"][];
+            /**
+             * Capabilities Checked At
+             * @description When it last answered with its capabilities; null while it never has, and its type's are assumed.
+             */
+            capabilities_checked_at: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Enabled */
+            enabled: boolean;
+            /** Has Api Key */
+            has_api_key: boolean;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Is Default
+             * @description Whether every organization that inherits uses it.
+             */
+            is_default: boolean;
+            /** Name */
+            name: string;
+            /**
+             * Organizations
+             * @description Organizations that chose it.
+             */
+            organizations: number;
+            /**
+             * Routing Locality
+             * @description Where it keeps what it is given, as the operator declared it: local, private or cloud.
+             * @enum {string}
+             */
+            routing_locality: "local" | "private" | "cloud";
+            /** Type */
+            type: string;
+            /**
+             * Type Installed
+             * @description Whether this build can reach a provider of its type.
+             */
+            type_installed: boolean;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /**
+             * Workspaces
+             * @description Workspaces that chose it.
+             */
+            workspaces: number;
+        };
+        /**
+         * MemoryProviderSettingFieldPublic
+         * @description One setting a workspace may choose for a provider type, handed to its backend as it is.
+         */
+        MemoryProviderSettingFieldPublic: {
+            /**
+             * Choices
+             * @description For a string setting, the only values it takes; empty takes any text.
+             */
+            choices: string[];
+            /** Default */
+            default: string | number | boolean;
+            /** Description */
+            description: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "string" | "integer" | "number" | "boolean";
+            /** Label */
+            label: string;
+            /** Maximum */
+            maximum: number | null;
+            /** Minimum */
+            minimum: number | null;
+            /** Name */
+            name: string;
+        };
+        /**
+         * MemoryProviderTestPublic
+         * @description What a connection test found. A provider that answered has its capabilities stored.
+         */
+        MemoryProviderTestPublic: {
+            /** Capabilities */
+            capabilities: components["schemas"]["MemoryCapability"][];
+            /**
+             * Message
+             * @description Why it failed, in words that name no internals.
+             */
+            message: string | null;
+            /** Ok */
+            ok: boolean;
+        };
+        /**
+         * MemoryProviderTypePublic
+         * @description A kind of memory provider this deployment can connect.
+         */
+        MemoryProviderTypePublic: {
+            /**
+             * Default Capabilities
+             * @description What a provider of this type is assumed to do until it answers a connection test.
+             */
+            default_capabilities: components["schemas"]["MemoryCapability"][];
+            /** Description */
+            description: string;
+            /** Label */
+            label: string;
+            /** Requires Api Base */
+            requires_api_base: boolean;
+            /** Requires Api Key */
+            requires_api_key: boolean;
+            /**
+             * Settings
+             * @description What a workspace may set for it.
+             */
+            settings: components["schemas"]["MemoryProviderSettingFieldPublic"][];
+            /** Type */
+            type: string;
+        };
+        /**
+         * MemoryProviderUpdate
+         * @description Change a memory provider. An omitted field keeps its value, the key included unless the address changes.
+         */
+        MemoryProviderUpdate: {
+            /** Api Base */
+            api_base?: string | null;
+            /** Api Key */
+            api_key?: string | null;
+            /**
+             * Clear Api Key
+             * @description Remove the stored key.
+             */
+            clear_api_key?: boolean | null;
+            /** Enabled */
+            enabled?: boolean | null;
+            /** Is Default */
+            is_default?: boolean | null;
+            /**
+             * Moves
+             * @description Confirms a change that moves workspaces to another memory provider: all moves every one; keep_existing moves only those holding no memory yet and pins the others to the provider they use now. Required, after previewing the impact, whenever the change moves any; ignored otherwise.
+             */
+            moves?: ("all" | "keep_existing") | null;
+            /** Name */
+            name?: string | null;
+            /** Routing Locality */
+            routing_locality?: ("local" | "private" | "cloud") | null;
+        };
+        /**
+         * MemoryProvidersPublic
+         * @description The deployment's memory providers, oldest first, and the types it can connect.
+         */
+        MemoryProvidersPublic: {
+            /** Data */
+            data: components["schemas"]["MemoryProviderPublic"][];
+            /** Types */
+            types: components["schemas"]["MemoryProviderTypePublic"][];
         };
         /**
          * MemoryReviewQueuePublic
@@ -19386,6 +19917,68 @@ export interface components {
             status: string;
             /** Workspace Memberships */
             workspace_memberships?: components["schemas"]["CallerWorkspaceMembershipPublic"][];
+        };
+        /**
+         * OrganizationMemoryProviderPublic
+         * @description The memory provider an organization's workspaces use, and how far they may choose for themselves.
+         */
+        OrganizationMemoryProviderPublic: {
+            /**
+             * Allowed Localities
+             * @description The localities a provider must declare to serve the organization; null allows every one.
+             */
+            allowed_localities: ("local" | "private" | "cloud")[] | null;
+            /** @description What inherit uses. */
+            deployment_default: components["schemas"]["MemoryProviderOptionPublic"];
+            effective: components["schemas"]["EffectiveMemoryProviderPublic"];
+            /**
+             * Mode
+             * @description inherit: the deployment's default; builtin: Otari's own memory; external: provider_id.
+             * @enum {string}
+             */
+            mode: "inherit" | "builtin" | "external";
+            /**
+             * Options
+             * @description Otari's own memory first, then each provider on.
+             */
+            options: components["schemas"]["MemoryProviderOptionPublic"][];
+            /**
+             * Organization Id
+             * Format: uuid
+             */
+            organization_id: string;
+            /** Provider Id */
+            provider_id: string | null;
+            /**
+             * Workspaces Choose Provider
+             * @description Whether a workspace may pick a provider of its own.
+             */
+            workspaces_choose_provider: boolean;
+        };
+        /** OrganizationMemoryProviderUpdate */
+        OrganizationMemoryProviderUpdate: {
+            /** Allowed Localities */
+            allowed_localities?: ("local" | "private" | "cloud")[] | null;
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "inherit" | "builtin" | "external";
+            /**
+             * Moves
+             * @description Confirms a change that moves workspaces to another memory provider: all moves every one; keep_existing moves only those holding no memory yet and pins the others to the provider they use now. Required, after previewing the impact, whenever the change moves any; ignored otherwise.
+             */
+            moves?: ("all" | "keep_existing") | null;
+            /**
+             * Provider Id
+             * @description Required with external, ignored otherwise.
+             */
+            provider_id?: string | null;
+            /**
+             * Workspaces Choose Provider
+             * @default false
+             */
+            workspaces_choose_provider: boolean;
         };
         /**
          * OrganizationMemoryPublic
@@ -25783,6 +26376,76 @@ export interface components {
             workspace_id: string;
         };
         /**
+         * WorkspaceMemoryProviderPublic
+         * @description The memory provider a workspace runs on, what it may choose among, and its settings for that provider.
+         */
+        WorkspaceMemoryProviderPublic: {
+            effective: components["schemas"]["EffectiveMemoryProviderPublic"];
+            /**
+             * May Choose
+             * @description Whether its organization lets it choose a provider of its own.
+             */
+            may_choose: boolean;
+            /**
+             * Mode
+             * @description inherit: its organization's; builtin: Otari's own memory; external: provider_id.
+             * @enum {string}
+             */
+            mode: "inherit" | "builtin" | "external";
+            /** Options */
+            options: components["schemas"]["MemoryProviderOptionPublic"][];
+            /** @description What inherit uses. */
+            organization_provider: components["schemas"]["EffectiveMemoryProviderPublic"];
+            /**
+             * Pinned
+             * @description Kept on its provider when a change above it would have moved it, whatever the organization lets it choose; choosing again, inherit included, ends it.
+             */
+            pinned: boolean;
+            /** Provider Id */
+            provider_id: string | null;
+            /**
+             * Settings
+             * @description The effective provider's own settings, defaults filled in; empty for Otari's own memory.
+             */
+            settings: {
+                [key: string]: string | number | boolean;
+            };
+            /** Settings Fields */
+            settings_fields: components["schemas"]["MemoryProviderSettingFieldPublic"][];
+            /**
+             * Supported Switches
+             * @description Each memory switch that depends on the provider, and whether the effective one takes it. A switch it does not take keeps its value and cannot be changed.
+             */
+            supported_switches: {
+                [key: string]: boolean;
+            };
+            /**
+             * Workspace Id
+             * Format: uuid
+             */
+            workspace_id: string;
+        };
+        /** WorkspaceMemoryProviderUpdate */
+        WorkspaceMemoryProviderUpdate: {
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "inherit" | "builtin" | "external";
+            /**
+             * Provider Id
+             * @description Required with external, ignored otherwise.
+             */
+            provider_id?: string | null;
+            /**
+             * Settings
+             * @description Settings for the provider the workspace runs on after this change. A setting left out keeps its default.
+             */
+            settings?: {
+                [key: string]: string | number | boolean;
+            };
+        };
+        /**
          * WorkspaceMemoryPublic
          * @description A workspace's memory switches, what the deployment allows, and how much the workspace holds.
          */
@@ -31629,6 +32292,234 @@ export interface operations {
             };
         };
     };
+    "memory-providers-list_memory_providers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryProvidersPublic"];
+                };
+            };
+        };
+    };
+    "memory-providers-create_memory_provider": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MemoryProviderCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryProviderPublic"];
+                };
+            };
+            /** @description The name is taken, or making it the default moves workspaces and moves is unset. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The provider could not work. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    "memory-providers-preview_memory_provider_default": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MemoryProviderDefaultImpactRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryProviderImpactPublic"];
+                };
+            };
+            /** @description No provider has this id. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "memory-providers-delete_memory_provider": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                provider_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No provider has this id. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description It is the default, or an organization or workspace chose it. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "memory-providers-update_memory_provider": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                provider_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MemoryProviderUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryProviderPublic"];
+                };
+            };
+            /** @description No provider has this id. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The default changes, which moves workspaces, and moves is unset. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "memory-providers-test_memory_provider": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                provider_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryProviderTestPublic"];
+                };
+            };
+            /** @description No provider has this id. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     "messages-create_message": {
         parameters: {
             query?: never;
@@ -33823,6 +34714,95 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+        };
+    };
+    "memory-get_organization_memory_provider": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrganizationMemoryProviderPublic"];
+                };
+            };
+        };
+    };
+    "memory-set_organization_memory_provider": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OrganizationMemoryProviderUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrganizationMemoryProviderPublic"];
+                };
+            };
+            /** @description The change moves workspaces and moves is unset. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The organization cannot use it. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    "memory-preview_organization_memory_provider": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OrganizationMemoryProviderUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryProviderImpactPublic"];
+                };
+            };
+            /** @description The organization cannot use it. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -42081,6 +43061,77 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+        };
+    };
+    "memory-get_workspace_memory_provider": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceMemoryProviderPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "memory-set_workspace_memory_provider": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkspaceMemoryProviderUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceMemoryProviderPublic"];
+                };
+            };
+            /** @description The organization does not let its workspaces choose. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The workspace cannot use that provider, or a setting is wrong. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
