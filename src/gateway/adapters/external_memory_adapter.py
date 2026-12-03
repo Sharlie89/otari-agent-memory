@@ -186,6 +186,7 @@ class ExternalMemoryBackend(MemoryBackend):
                     scope=write.scope,
                     external=write.external,
                     observed_at=write.observed_at,
+                    idempotency_key=write.idempotency_key,
                 ),
             )
         )

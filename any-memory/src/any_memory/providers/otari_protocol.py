@@ -96,15 +96,19 @@ class OtariProtocolProvider(AnyMemory):
         body: dict[str, Any] | None,
         *,
         idempotent: bool = False,
+        idempotency_key: str | None = None,
         item: bool = False,
     ) -> Any:
-        """Send one call and return the decoded JSON body, or None for a 204."""
+        """Send one call and return the decoded JSON body, or None for a 204.
+
+        An idempotent call carries ``idempotency_key``, or a fresh one where it names none.
+        """
         name = self.METADATA.name
         headers = {"Accept": "application/json", "Otari-Request-Id": str(uuid.uuid4())}
         if self._api_key:
             headers["Authorization"] = f"Bearer {self._api_key}"
         if idempotent:
-            headers["Idempotency-Key"] = str(uuid.uuid4())
+            headers["Idempotency-Key"] = idempotency_key or str(uuid.uuid4())
         kwargs: dict[str, Any] = {"headers": headers}
         if body is not None:
             kwargs["json"] = body
@@ -170,7 +174,8 @@ class OtariProtocolProvider(AnyMemory):
                 "observed_at": write.observed_at.isoformat(),
             },
         }
-        return self._parse(Receipt, await self._call("POST", "/v1/items", body, idempotent=True))
+        reply = await self._call("POST", "/v1/items", body, idempotent=True, idempotency_key=write.idempotency_key)
+        return self._parse(Receipt, reply)
 
     async def _forget(self, ctx: Context, item_id: str) -> int:
         body = {"context": _context(ctx), "item_id": item_id}

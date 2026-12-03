@@ -15,10 +15,8 @@ MODEL_UNAVAILABLE = "Memory can't search or store right now. Try again later."
 RANKING_UNAVAILABLE = "Memory can't search right now. Try again later."
 BACKEND_UNAVAILABLE = "Memory can't answer right now. Try again later."
 NOT_SUPPORTED = "This workspace's memory does not support {capability}."
-REVIEW_UNAVAILABLE = (
-    "This workspace reviews shared memory, and the memory it uses cannot hold a proposal for review. "
-    "Propose it to the member scope instead."
-)
+GUARDRAIL_REFUSED = "Your organization's guardrails do not let memory keep that."
+FORGOTTEN = "That is something you asked memory to forget, so it is not kept again."
 MEMORY_OFF = (
     "Memory is off for this workspace. Its organization's owners or admins, and then the workspace's, can turn it on."
 )
@@ -92,11 +90,18 @@ class MemoryNotSupportedError(TenancyValidationError):
         self.capability = capability
 
 
-class MemoryReviewUnavailableError(TenancyForbiddenError):
-    """A shared proposal the workspace reviews, to a backend that cannot hold it, and Otari holds none itself yet."""
+class MemoryGuardrailRefusedError(TenancyForbiddenError):
+    """A member's own write a mandated guardrail refused, to a memory Otari does not run. Names no guardrail."""
 
     def __init__(self) -> None:
-        super().__init__(REVIEW_UNAVAILABLE)
+        super().__init__(GUARDRAIL_REFUSED)
+
+
+class MemoryForgottenError(TenancyConflictError):
+    """A member's own write of what they forgot, to a memory Otari does not run, while its tombstone lasts."""
+
+    def __init__(self) -> None:
+        super().__init__(FORGOTTEN)
 
 
 class MemoryOffError(TenancyForbiddenError):

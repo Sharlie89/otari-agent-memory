@@ -9281,7 +9281,9 @@ export interface paths {
          * @description Vouch for a held proposal: the consolidator's next pass applies it as reviewed.
          *
          *     Neither the review policy nor a mandated guardrail holds it again. One held over an entry, a conflict or a
-         *     change to a reviewed entry, replaces that entry as its next version.
+         *     change to a reviewed entry, replaces that entry as its next version. Where another memory service keeps the
+         *     workspace's memory, it is handed to that service now, unless it is a fact the workspace forgot, which waits
+         *     again for that.
          */
         post: operations["memory-approve_memory_proposal"];
         delete?: never;

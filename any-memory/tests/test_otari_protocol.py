@@ -102,6 +102,19 @@ async def test_a_write_carries_an_idempotency_key_and_reads_the_receipt(make_pro
 
 
 @pytest.mark.asyncio
+async def test_a_write_that_names_its_idempotency_key_sends_that_key_every_time(make_provider: Make) -> None:
+    memory, sent = make_provider("otari-protocol", _router(items=lambda r: _json({"state": "accepted", "id": "x"})))
+    key = "8d5e1f0a-4b7c-5d2e-9f3a-1b2c3d4e5f60"
+    named = Write(**{**WRITE.model_dump(), "idempotency_key": key})
+
+    await memory.add(CTX, named)
+    await memory.add(CTX, named)
+
+    assert [request.headers["Idempotency-Key"] for request in sent.requests] == [key, key]
+    assert "idempotency_key" not in sent.body()["item"], "the key travels as the header, not in the item"
+
+
+@pytest.mark.asyncio
 async def test_get_reads_the_versions_and_forget_the_count(make_provider: Make) -> None:
     memory, sent = make_provider(
         "otari-protocol",

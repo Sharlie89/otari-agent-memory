@@ -68468,7 +68468,7 @@
     },
     "/api/v1/workspaces/{workspace_id}/memory/review/{proposal_id}/approve": {
       "post": {
-        "description": "Vouch for a held proposal: the consolidator's next pass applies it as reviewed.\n\nNeither the review policy nor a mandated guardrail holds it again. One held over an entry, a conflict or a\nchange to a reviewed entry, replaces that entry as its next version.",
+        "description": "Vouch for a held proposal: the consolidator's next pass applies it as reviewed.\n\nNeither the review policy nor a mandated guardrail holds it again. One held over an entry, a conflict or a\nchange to a reviewed entry, replaces that entry as its next version. Where another memory service keeps the\nworkspace's memory, it is handed to that service now, unless it is a fact the workspace forgot, which waits\nagain for that.",
         "operationId": "memory-approve_memory_proposal",
         "parameters": [
           {

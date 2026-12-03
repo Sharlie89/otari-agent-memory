@@ -79,6 +79,8 @@ class Write(_Frozen):
     scope: ItemScope
     external: bool
     observed_at: datetime
+    idempotency_key: str | None = None
+    """Names one logical write, a UUID; sent as the call's ``Idempotency-Key``, so a repeat is kept once."""
 
 
 class Receipt(_Frozen):

@@ -126,6 +126,8 @@ class MemoryWrite:
     external: bool
     """Whether the agent said it came from an outside source (a fetched page, a tool result)."""
     observed_at: datetime
+    idempotency_key: str | None = None
+    """Names one logical write, a UUID: a backend handed it twice keeps the write once. None for a fresh write."""
 
 
 @dataclass(frozen=True)
