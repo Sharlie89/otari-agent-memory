@@ -5,9 +5,9 @@ tools as it likes. So this provider has two modes.
 
 **Otari's convention** (no ``mapping``). The server offers the tools Otari's own
 memory offers agents over MCP, under the same names, with the same arguments
-and results: ``memory_search``, ``memory_get``, ``memory_propose`` and
-``memory_forget`` are required, ``memory_confirm`` and ``memory_flag`` carry
-feedback, and ``memory_recall``, ``memory_erase`` and ``memory_capabilities``
+and results: ``memory_search``, ``memory_get``, ``memory_propose``,
+``memory_forget`` and ``memory_erase`` are required, ``memory_confirm`` and
+``memory_flag`` carry feedback, and ``memory_recall`` and ``memory_capabilities``
 are optional. It is the second binding of the memory provider protocol
 (``docs/memory-provider-protocol.md``), with the HTTP binding's semantics. Who a
 call is for travels in the call's ``_meta`` under ``ai.otari/context``, never in
@@ -18,7 +18,7 @@ which tools it lists and what their schemas take.
 **A mapping** (``mapping``, see ``_mcp_mapping.McpMapping``). For a server that
 already exists with tools of its own: the administrator names the tool for each
 operation, where each argument comes from, how its results read, and the
-capabilities it has, by hand.
+capabilities it has, by hand. Erasing a workspace is required in both modes.
 
 Either way a write runs as an MCP task where the server takes the write tool as
 one (``tasks.requests.tools.call`` and the tool's ``execution.taskSupport``):
@@ -46,6 +46,7 @@ from any_memory._errors import (
     InvalidSettingError,
     ItemNotFoundError,
     MissingSettingError,
+    MissingToolError,
     ProviderError,
     safe_tag,
 )
@@ -79,7 +80,8 @@ TOOLS: Final = {
     "flag": "memory_flag",
     "erase": "memory_erase",
 }
-REQUIRED_TOOLS: Final = ("memory_search", "memory_get", "memory_propose", "memory_forget")
+# Erasing a workspace is required: deleting its data cannot depend on what a server chose to offer.
+REQUIRED_TOOLS: Final = ("memory_search", "memory_get", "memory_propose", "memory_forget", "memory_erase")
 # The _meta keys a call carries, under Otari's reverse-DNS prefix.
 META_CONTEXT: Final = "ai.otari/context"
 META_REQUEST_ID: Final = "ai.otari/request_id"
@@ -215,11 +217,13 @@ class McpProvider(AnyMemory):
         """The mapping's, once every tool it names is listed; else asked of the server or read from its tools."""
         tools = await self._session.tools()
         if self._mapping is not None:
-            if any(call.tool not in tools for call in self._mapping.calls().values()):
-                raise ProviderError(self.METADATA.name, None, "missing_tool")
+            missing = sorted({call.tool for call in self._mapping.calls().values()} - tools.keys())
+            if missing:
+                raise MissingToolError(self.METADATA.name, missing)
             return frozenset(self._mapping.capabilities)
-        if any(tool not in tools for tool in REQUIRED_TOOLS):
-            raise ProviderError(self.METADATA.name, None, "missing_tool")
+        missing = [tool for tool in REQUIRED_TOOLS if tool not in tools]
+        if missing:
+            raise MissingToolError(self.METADATA.name, missing)
         callable_ = self._convention_capabilities(tools)
         if TOOLS["capabilities"] not in tools:
             return callable_
@@ -432,7 +436,7 @@ class McpProvider(AnyMemory):
         context = {"workspace_id": workspace_id}
         key = {META_IDEMPOTENCY_KEY: str(uuid.uuid4())}
         if self._mapping is not None:
-            call = self._mapped(self._mapping.erase)
+            call = self._mapping.erase
             await self._tool(
                 call.tool, self._arguments(call, Context(workspace_id=workspace_id), {}), context, meta=key
             )

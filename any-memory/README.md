@@ -122,9 +122,9 @@ memory standard, so the provider has two modes.
 **Otari's tool convention**, with no `mapping`: the server offers the tools Otari's own memory offers
 agents, under the same names, arguments and results. That is the protocol's
 [MCP binding](../docs/memory-provider-protocol.md#mcp-binding), which says what each tool takes and
-answers. `memory_search`, `memory_get`, `memory_propose` and `memory_forget` are required;
-`memory_confirm` and `memory_flag` carry `feedback`; `memory_recall`, `memory_erase` and
-`memory_capabilities` are optional. The `Context` travels in each call's `_meta` under
+answers. `memory_search`, `memory_get`, `memory_propose`, `memory_forget` and `memory_erase` are required
+(deleting a workspace's data cannot depend on what a server chose to offer); `memory_confirm` and
+`memory_flag` carry `feedback`; `memory_recall` and `memory_capabilities` are optional. The `Context` travels in each call's `_meta` under
 `ai.otari/context`, never in the arguments. Capabilities are asked of `memory_capabilities` where it
 is listed, and otherwise read from the tools: `feedback` from the feedback tools, `search_filters`
 from `kind`, `since` and `until` in `memory_search`'s schema, `member_scope` from `member` among
@@ -135,7 +135,7 @@ provider is built (`InvalidSettingError` says what is wrong), never a template t
 
 ```python
 mapping = {
-    # Required: the tool that searches and the tool that writes.
+    # Required: the tools that search, write and erase a workspace (erase below).
     "search": {
         "tool": "search_nodes",
         # Argument path -> a source, or {"value": <constant>}.
@@ -153,13 +153,14 @@ mapping = {
         "id": "0.name",  # where the result holds the new item's id; optional
         "state": "accepted",  # or "pending" for a server that decides later
     },
-    # Optional: recall (else search with the turn), get, forget, confirm, flag, erase.
+    # Optional: recall (else search with the turn), get, forget, confirm, flag.
     "get": {
         "tool": "open_nodes",
         "arguments": {"names.0": "item_id", "workspace": "workspace_id"},
         "results": {"items": "entities", "id": "name", "text": "observations"},
     },
     "forget": {"tool": "delete_entities", "arguments": {"entityNames.0": "item_id", "workspace": "workspace_id"}},
+    "erase": {"tool": "delete_workspace", "arguments": {"workspace": "workspace_id"}},
     "capabilities": ["tombstones"],  # declared by hand
     "shared_by_all_workspaces": False,
 }
@@ -174,6 +175,11 @@ mapping = {
   erase has `workspace_id` alone. A source a call has no value for is left out.
 - Every tool must send `workspace_id`, which the server must keep workspaces apart by, unless
   `shared_by_all_workspaces` says the server keeps one memory everyone who chooses it shares.
+  `erase` is required and always sends `workspace_id`: it deletes one workspace's memory, never
+  everyone's. A server with no tool for that cannot be mapped.
+- A mapping is not secret. A constant under an argument named like a credential (`authorization`,
+  `api_key`, `token`, `secret`, `password` and the like, compared without case, `-` or `_`) is
+  refused: the key is `api_key`, sent as the credential.
 - A capability needs what it stands for: `feedback` needs `confirm` and `flag`; `search_filters`
   needs search to send `kinds`, `since` and `until`; `member_scope` needs add to send `scope` and
   `member_id`, and search and recall `member_id`. `history` and `review` cannot be declared:
@@ -184,8 +190,9 @@ mapping = {
   version, and a mapped confirm or flag says nothing about the item. An operation the mapping leaves
   out raises `ProviderError` tagged `operation_not_mapped`.
 
-The connection test (`probe`) opens a session and lists the tools: in the convention it fails, tagged
-`missing_tool`, when a required tool is missing; with a mapping, when a tool the mapping names is.
+The connection test (`probe`) opens a session and lists the tools. It raises `MissingToolError`
+(a `ProviderError` tagged `missing_tool`, whose `tools` name what is missing) when a required tool
+is missing in the convention, or a tool the mapping names is.
 
 Either way, a write runs as an MCP task where the server takes the write tool as one (it declares
 `tasks.requests.tools.call` and lists the tool with `execution.taskSupport` `optional` or

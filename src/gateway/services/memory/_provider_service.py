@@ -31,6 +31,7 @@ from gateway.ports.memory_backend_port import (
     FeedbackReceipt,
     MemoryBackend,
     MemoryBackendError,
+    MemoryBackendSetupError,
     MemoryCapability,
     MemoryContext,
     MemoryFlagReason,
@@ -994,6 +995,8 @@ class MemoryProviderService:
         except TimeoutError:
             logger.warning("Memory provider %s did not answer its connection test in time", config.provider_id)
             return provider_type.default_capabilities, None, "The provider did not answer in time."
+        except MemoryBackendSetupError as exc:
+            return provider_type.default_capabilities, None, str(exc)
         except MemoryBackendError as exc:
             logger.warning("Memory provider %s failed its connection test: %s", config.provider_id, type(exc).__name__)
             return provider_type.default_capabilities, None, "The provider refused the connection test."

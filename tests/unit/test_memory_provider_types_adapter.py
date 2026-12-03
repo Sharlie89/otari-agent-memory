@@ -14,6 +14,7 @@ from _memory_provider_reference import ReferenceProvider
 from gateway.adapters.memory_provider_types_adapter import external_memory_provider_types
 from gateway.ports.memory_backend_port import (
     MemoryBackendError,
+    MemoryBackendSetupError,
     MemoryCapability,
     MemoryContext,
     MemoryItemNotFoundError,
@@ -199,6 +200,14 @@ async def test_a_write_an_mcp_server_takes_as_a_task_is_pending_and_kept_by_no_o
     assert (receipt.state, receipt.id) == ("pending", None)
 
 
+async def test_an_mcp_server_without_memory_erase_fails_its_connection_test_saying_so() -> None:
+    mcp = _mcp_types(McpReferenceServer(token="sk-mcp", missing=frozenset({"memory_erase"}))).get("mcp")
+    assert mcp is not None
+
+    with pytest.raises(MemoryBackendSetupError, match="does not list the tools it needs: memory_erase"):
+        await mcp.probe(_mcp_config())
+
+
 async def test_an_mcp_server_missing_otaris_tools_fails_its_connection_test() -> None:
     def bare(request: httpx.Request) -> httpx.Response:
         parsed = json.loads(request.content)
@@ -225,6 +234,7 @@ MAPPING: dict[str, Any] = {
         "results": {"items": "results", "text": "memory", "relevance": "score"},
     },
     "add": {"tool": "add_memories", "arguments": {"text": "text", "user_id": "workspace_id"}, "state": "pending"},
+    "erase": {"tool": "delete_all_memories", "arguments": {"user_id": "workspace_id"}},
 }
 
 
@@ -243,6 +253,12 @@ async def test_the_mcp_type_checks_its_options_with_the_library_that_reads_them(
         mcp.options_of({"mapping": {**MAPPING, "search": {**MAPPING["search"], "arguments": {"query": "query"}}}})
     with pytest.raises(ValueError, match="auth_header"):
         mcp.options_of({"auth_header": "Host"})
+    with pytest.raises(ValueError, match="erase"):
+        mcp.options_of({"mapping": {key: value for key, value in MAPPING.items() if key != "erase"}})
+    secret = {**MAPPING["add"], "arguments": {**MAPPING["add"]["arguments"], "api_key": {"value": "sk-live"}}}
+    with pytest.raises(ValueError, match="names a credential") as refused:
+        mcp.options_of({"mapping": {**MAPPING, "add": secret}})
+    assert "sk-live" not in str(refused.value)
 
 
 async def test_a_type_without_options_refuses_them() -> None:

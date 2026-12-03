@@ -23,7 +23,7 @@ from gateway.core.config import API_ROOT
 from gateway.core.unit_of_work import create_unit_of_work
 from gateway.models.memory import MemoryProvider, MemoryWorkspaceSettings
 from gateway.models.tenancy import DashboardSession, Organization, OrganizationMember, User, Workspace
-from gateway.ports.memory_backend_port import MemoryBackendError, MemoryCapability
+from gateway.ports.memory_backend_port import MemoryBackendError, MemoryBackendSetupError, MemoryCapability
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, hash_session_token
 from gateway.services.memory import (
     ExternalProviderConfig,
@@ -41,14 +41,16 @@ PROVIDERS = f"{API_ROOT}/memory/providers"
 ORGANIZATION = f"{API_ROOT}/organizations/me/memory/provider"
 KEY = "mem-provider-secret-9876"
 
-# What the fake provider answers its connection test with; None refuses it.
-_answers: dict[str, frozenset[MemoryCapability] | None] = {}
+# What the fake provider answers its connection test with; None refuses it, and an error is raised as it is.
+_answers: dict[str, frozenset[MemoryCapability] | MemoryBackendError | None] = {}
 
 
 async def _probe(config: ExternalProviderConfig) -> frozenset[MemoryCapability]:
     answer = _answers.get(config.name, frozenset({MemoryCapability.SEARCH_FILTERS}))
     if answer is None:
         raise MemoryBackendError("refused")
+    if isinstance(answer, MemoryBackendError):
+        raise answer
     return answer
 
 
@@ -225,6 +227,15 @@ def test_a_provider_that_does_not_answer_starts_on_its_types_defaults_until_a_te
 
     failed = client.post(f"{PROVIDERS}/{created['id']}/test", headers=master_key_header).json()
     assert (failed["ok"], failed["message"]) == (False, "The provider refused the connection test.")
+
+    _answers["cloud-memory"] = MemoryBackendSetupError(
+        "The memory server does not list the tools it needs: memory_erase."
+    )
+    incomplete = client.post(f"{PROVIDERS}/{created['id']}/test", headers=master_key_header).json()
+    assert (incomplete["ok"], incomplete["message"]) == (
+        False,
+        "The memory server does not list the tools it needs: memory_erase.",
+    )
 
     _answers["cloud-memory"] = frozenset({MemoryCapability.TOMBSTONES, MemoryCapability.HISTORY})
     passed = client.post(f"{PROVIDERS}/{created['id']}/test", headers=master_key_header).json()

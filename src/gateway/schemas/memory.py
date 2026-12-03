@@ -553,7 +553,8 @@ class MemoryProviderCreate(BaseModel):
     options: dict[str, Any] | None = Field(
         default=None,
         description="What its type takes beyond the address and key, checked by the type; see each type's "
-        "takes_options. Not secret: put a credential in api_key.",
+        "takes_options. Not secret: stored as written and returned by the list. A key goes in api_key, never in a "
+        "mapping constant.",
     )
     enabled: bool = True
     is_default: bool = Field(default=False, description="Make it what every inheriting organization uses.")

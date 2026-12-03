@@ -17,6 +17,7 @@ from any_memory import (
     ItemNotFoundError,
     McpMapping,
     MissingSettingError,
+    MissingToolError,
     ProviderError,
     SearchFilters,
     Write,
@@ -48,6 +49,7 @@ CONVENTION_SCHEMAS: dict[str, dict[str, Any]] = {
     "memory_confirm": _schema(id={}),
     "memory_flag": _schema(id={}, reason={}),
     "memory_forget": _schema(id={}),
+    "memory_erase": _schema(),
 }
 
 ENTRY = {
@@ -163,6 +165,7 @@ def _convention_tools(**overrides: Tool) -> dict[str, Tool]:
         "memory_confirm": lambda a, m: {"id": a["id"], "confidence": 0.8, "status": "active"},
         "memory_flag": lambda a, m: {"id": a["id"], "confidence": 0.2, "status": "quarantined"},
         "memory_forget": lambda a, m: {"id": a["id"], "versions_deleted": 2},
+        "memory_erase": lambda a, m: {},
     }
     tools.update(overrides)
     return tools
@@ -231,10 +234,11 @@ async def test_a_protocol_version_the_client_does_not_speak_fails() -> None:
 
 @pytest.mark.asyncio
 async def test_a_json_rpc_error_is_tagged_with_its_code_and_an_http_error_with_its_status() -> None:
-    memory, _ = _convention()
-    # The server lists no memory_erase, so calling it is a JSON-RPC error.
+    tools = _convention_tools()
+    del tools["memory_erase"]
+    # The server has no memory_erase, so calling it is a JSON-RPC error.
     with pytest.raises(ProviderError) as raised:
-        await memory.erase("ws-1")
+        await _provider(FakeServer(tools)).erase("ws-1")
     assert raised.value.tag == "rpc_-32602"
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(401, text="sk-secret")))
@@ -300,12 +304,13 @@ async def test_a_server_without_feedback_tools_or_filters_declares_neither() -> 
 
 
 @pytest.mark.asyncio
-async def test_a_server_missing_a_required_tool_fails_its_connection_test() -> None:
+@pytest.mark.parametrize("tool", ["memory_forget", "memory_erase"])
+async def test_a_server_missing_a_required_tool_fails_its_connection_test_naming_it(tool: str) -> None:
     tools = _convention_tools()
-    del tools["memory_forget"]
-    with pytest.raises(ProviderError) as raised:
+    del tools[tool]
+    with pytest.raises(MissingToolError) as raised:
         await _provider(FakeServer(tools, schemas=CONVENTION_SCHEMAS)).probe()
-    assert raised.value.tag == "missing_tool"
+    assert (raised.value.tag, raised.value.tools) == ("missing_tool", (tool,))
 
 
 @pytest.mark.asyncio
@@ -449,7 +454,7 @@ async def test_forget_confirm_and_flag_read_otari_s_answers() -> None:
 
 @pytest.mark.asyncio
 async def test_erase_calls_memory_erase_with_the_workspace_alone() -> None:
-    server = FakeServer(_convention_tools(memory_erase=lambda a, m: {}))
+    server = FakeServer(_convention_tools())
     await _provider(server).erase("ws-9")
     name, arguments, meta, _ = server.calls[-1]
     assert (name, arguments) == ("memory_erase", {})
@@ -481,6 +486,7 @@ GRAPH_MAPPING: dict[str, Any] = {
         "results": {"items": "entities", "id": "name", "text": "observations"},
     },
     "forget": {"tool": "delete_entities", "arguments": {"entityNames.0": "item_id", "workspace": "workspace_id"}},
+    "erase": {"tool": "delete_workspace", "arguments": {"workspace": "workspace_id"}},
     "capabilities": ["tombstones"],
 }
 
@@ -492,6 +498,7 @@ def _graph_server(**overrides: Tool) -> FakeServer:
         "create_entities": lambda a, m: a["entities"],
         "open_nodes": lambda a, m: {"entities": [entity]},
         "delete_entities": lambda a, m: "Entities deleted successfully",
+        "delete_workspace": lambda a, m: "Deleted",
     }
     tools.update(overrides)
     return FakeServer(tools)
@@ -502,10 +509,10 @@ async def test_a_mapped_server_is_probed_for_its_tools_and_declares_what_the_map
     server = _graph_server()
     assert await _provider(server, mapping=GRAPH_MAPPING).probe() == {Capability.TOMBSTONES}
 
-    del server.tools["delete_entities"]
-    with pytest.raises(ProviderError) as raised:
+    del server.tools["delete_entities"], server.tools["delete_workspace"]
+    with pytest.raises(MissingToolError) as raised:
         await _provider(server, mapping=GRAPH_MAPPING).probe()
-    assert raised.value.tag == "missing_tool"
+    assert raised.value.tools == ("delete_entities", "delete_workspace")
 
 
 @pytest.mark.asyncio
@@ -543,12 +550,15 @@ async def test_a_mapped_write_that_extracts_later_is_pending() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_mapped_get_finds_the_item_by_id_and_forget_counts_one() -> None:
-    memory = _provider(_graph_server(), mapping=GRAPH_MAPPING)
+async def test_a_mapped_get_finds_the_item_by_id_forget_counts_one_and_erase_names_the_workspace() -> None:
+    server = _graph_server()
+    memory = _provider(server, mapping=GRAPH_MAPPING)
     assert (await memory.get(CTX, "n-1")).item.text == "We deploy\non Thursdays."
     with pytest.raises(ItemNotFoundError):
         await memory.get(CTX, "n-2")
     assert await memory.forget(CTX, "n-1") == 1
+    await memory.erase("ws-1")
+    assert server.calls[-1][:2] == ("delete_workspace", {"workspace": "ws-1"})
 
 
 @pytest.mark.asyncio
@@ -581,6 +591,16 @@ async def test_a_mapped_recall_without_its_own_tool_searches_with_the_turn() -> 
         ({"add": {"tool": "a", "arguments": {"w": "workspace_id"}, "id": "x..y"}}, "is not a path"),
         ({"search": {"tool": "has space", "arguments": {"w": "workspace_id"}}}, "String should match pattern"),
         ({"unknown": {}}, "Extra inputs are not permitted"),
+        ({"erase": None}, "erase"),
+        ({"erase": {"tool": "wipe", "arguments": {}}}, "erase must send workspace_id"),
+        (
+            {"search": {"tool": "s", "arguments": {"q": "query", "w": "workspace_id", "api_key": {"value": "sk-1"}}}},
+            "names a credential",
+        ),
+        (
+            {"add": {"tool": "a", "arguments": {"w": "workspace_id", "auth.X-Api-Key": {"value": "sk-1"}}}},
+            "names a credential",
+        ),
     ],
 )
 def test_a_mapping_that_cannot_be_called_as_written_is_refused_when_it_is_set(
@@ -595,6 +615,15 @@ def test_a_server_that_keeps_one_memory_for_everyone_says_so_and_then_needs_no_w
     mapping = {
         "search": {"tool": "search_memory", "arguments": {"query": "query"}, "results": {"items": "results"}},
         "add": {"tool": "add_memories", "arguments": {"text": "text"}, "state": "pending"},
+        "erase": {"tool": "delete_all_memories", "arguments": {"user_id": "workspace_id"}},
         "shared_by_all_workspaces": True,
     }
     assert McpMapping.model_validate(mapping).shared_by_all_workspaces
+
+
+def test_a_constant_that_names_no_credential_is_sent_as_written() -> None:
+    search = {
+        **GRAPH_MAPPING["search"],
+        "arguments": {**GRAPH_MAPPING["search"]["arguments"], "token_limit": {"value": 5}},
+    }
+    assert McpMapping.model_validate({**GRAPH_MAPPING, "search": search}).search.arguments["token_limit"]

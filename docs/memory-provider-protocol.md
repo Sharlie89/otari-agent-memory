@@ -253,8 +253,8 @@ A worked `AddItem` request body:
 A provider that is an MCP server implements the operations as tools: the tools
 Otari's own memory offers agents over MCP ([The tools](memory.md#the-tools)), under
 the same names, taking the same arguments and answering the same results, plus
-three of its own. A server that offers Otari's six tools connects with nothing
-configured. The semantics are this document's: tenancy, capabilities, the write
+three of its own. A server that offers Otari's six tools and `memory_erase`
+connects with nothing configured. The semantics are this document's: tenancy, capabilities, the write
 states, idempotency, timeouts, errors and privacy hold as written above, and only
 how each travels changes.
 
@@ -268,7 +268,7 @@ how each travels changes.
 | `ForgetItem` | `memory_forget` | Yes |
 | `ConfirmItem` | `memory_confirm` | With `feedback` |
 | `FlagItem` | `memory_flag` | With `feedback` |
-| `EraseWorkspace` | `memory_erase` | No: without it, erasing fails and the provider's own process erases |
+| `EraseWorkspace` | `memory_erase` | Yes |
 
 **Transport.** MCP's Streamable HTTP transport, protocol version `2025-03-26`,
 `2025-06-18` or `2025-11-25`. The connection's address is the server's MCP
@@ -297,7 +297,8 @@ item's `external`) and answers `proposal_id` (the item's id, or null) and
 `memory_confirm` takes `id`, `memory_flag` takes `id` and `reason`, and both
 answer `confidence` and `status`. The three tools of the binding's own:
 `memory_recall` takes `turn`, `previous_turns` and `limit` and answers as
-`memory_search` does; `memory_erase` takes nothing and answers `{}`;
+`memory_search` does; `memory_erase` takes nothing, deletes everything kept for
+the workspace its `_meta` names and answers `{}`;
 `memory_capabilities` takes nothing and answers the body of `GetCapabilities`.
 A server answers in `structuredContent`, or in one text block holding the JSON.
 
@@ -322,7 +323,9 @@ and drops a capability the tools cannot serve: `feedback` without
 and `until` in `memory_search`'s input schema, and `member_scope` without
 `member` among `memory_propose`'s `scope` values. Without it, those three are
 read from the tools that way, and no other is declared. A connection test fails
-when a required tool is missing.
+when a required tool is missing, and says which. `memory_erase` is required
+because deleting a workspace's data cannot depend on what a server chose to
+offer: a server that cannot erase one workspace's memory does not connect.
 
 **Slow writes.** A server SHOULD NOT hold `memory_propose` open while it
 extracts or consolidates. It answers `pending` at once, or it takes the tool as an
@@ -342,7 +345,9 @@ A server whose tools have other names and shapes, such as the reference
 `server-memory` or OpenMemory, does not implement this binding. Otari can still
 connect one through a mapping the operator writes, which the
 [any-memory README](../any-memory/README.md#mcp) describes; what it can and cannot
-do then is the mapping's, not this contract's.
+do then is the mapping's, not this contract's. A mapping must name a tool that
+erases one workspace, and may not carry a credential: the credential is the
+connection's, stored encrypted.
 
 ## Checking an implementation
 

@@ -28,6 +28,7 @@ from gateway.ports.memory_backend_port import (
     FeedbackReceipt,
     MemoryBackend,
     MemoryBackendError,
+    MemoryBackendSetupError,
     MemoryCapability,
     MemoryCapabilityError,
     MemoryContext,
@@ -141,6 +142,12 @@ class ExternalMemoryBackend(MemoryBackend):
                 return await call
         except any_memory.ItemNotFoundError:
             raise MemoryItemNotFoundError("No such memory item") from None
+        except any_memory.MissingToolError as exc:
+            # The names are the ones Otari requires or the operator mapped, never the server's own words.
+            logger.warning("Memory backend %s lists none of %s", self.name, ", ".join(exc.tools))
+            raise MemoryBackendSetupError(
+                f"The memory server does not list the tools it needs: {', '.join(exc.tools)}."
+            ) from None
         except any_memory.CapabilityNotSupportedError as exc:
             try:
                 raise MemoryCapabilityError(MemoryCapability(exc.capability)) from None

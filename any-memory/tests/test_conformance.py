@@ -120,7 +120,7 @@ def _mcp() -> Answer:
             "name": name,
             "inputSchema": {"type": "object", "properties": {"scope": scope} if name == "memory_propose" else {}},
         }
-        for name in ("memory_search", "memory_get", "memory_propose", "memory_forget")
+        for name in ("memory_search", "memory_get", "memory_propose", "memory_forget", "memory_erase")
     ]
     tools[2]["execution"] = {"taskSupport": "optional"}
 

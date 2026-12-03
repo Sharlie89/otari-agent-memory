@@ -65,6 +65,31 @@ MAPPABLE_CAPABILITIES: Final = frozenset(
     }
 )
 
+# Argument names a credential goes by, compared without case, ``-`` or ``_``. A credential is the provider's key,
+# stored encrypted and sent as a header; a mapping is not secret, so a constant under one of these is refused.
+_CREDENTIAL_NAMES: Final = frozenset(
+    {
+        "accesstoken",
+        "apikey",
+        "apitoken",
+        "auth",
+        "authorization",
+        "authtoken",
+        "bearer",
+        "bearertoken",
+        "clientsecret",
+        "credential",
+        "credentials",
+        "passwd",
+        "password",
+        "privatekey",
+        "secret",
+        "secretkey",
+        "token",
+        "xapikey",
+    }
+)
+
 _SEGMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,63}|[0-9]|1[0-5]")
 _MAX_DEPTH = 5
 
@@ -198,9 +223,12 @@ class WriteCall(ToolCall):
 class McpMapping(_Strict):
     """The tools of an MCP memory server with names of its own, mapped onto memory's operations.
 
-    ``search`` and ``add`` are required; an operation left out fails when it is
-    called. ``capabilities`` are declared here, by hand, and each needs the
-    calls and arguments it stands for. Unless ``shared_by_all_workspaces`` says
+    ``search``, ``add`` and ``erase`` are required, ``erase`` because deleting a
+    workspace's data cannot depend on what the server chose to offer; an
+    operation left out fails when it is called. A constant may not stand where a
+    credential goes: the key is the provider's, stored encrypted.
+    ``capabilities`` are declared here, by hand, and each needs the calls and
+    arguments it stands for. Unless ``shared_by_all_workspaces`` says
     the server keeps one memory every workspace shares, every tool is sent the
     workspace id, which the server must keep workspaces apart by.
     """
@@ -212,7 +240,7 @@ class McpMapping(_Strict):
     forget: ToolCall | None = None
     confirm: ToolCall | None = None
     flag: ToolCall | None = None
-    erase: ToolCall | None = None
+    erase: ToolCall
     capabilities: list[Capability] = Field(default_factory=list, max_length=len(Capability))
     shared_by_all_workspaces: bool = False
 
@@ -240,6 +268,14 @@ class McpMapping(_Strict):
             call.build(_SAMPLE)
             for path in _read_paths(call):
                 _segments(path)
+            for path, source in call.arguments.items():
+                if isinstance(source, Constant) and _looks_like_credential(path):
+                    raise ValueError(
+                        f"{name} sends a constant as {path!r}, which names a credential: put the key in the "
+                        "provider's key field, never in a mapping, which is not secret"
+                    )
+            if name == "erase" and "workspace_id" not in call.sources():
+                raise ValueError("erase must send workspace_id: it deletes one workspace's memory, never everyone's")
             if not self.shared_by_all_workspaces and "workspace_id" not in call.sources():
                 raise ValueError(
                     f"{name} must send workspace_id, which keeps workspaces apart, unless shared_by_all_workspaces"
@@ -259,6 +295,11 @@ class McpMapping(_Strict):
             ):
                 raise ValueError("member_scope needs add to send scope and member_id, and search and recall member_id")
         return self
+
+
+def _looks_like_credential(path: str) -> bool:
+    last = path.rsplit(".", 1)[-1]
+    return last.lower().replace("-", "").replace("_", "") in _CREDENTIAL_NAMES
 
 
 def _read_paths(call: ToolCall) -> list[str]:

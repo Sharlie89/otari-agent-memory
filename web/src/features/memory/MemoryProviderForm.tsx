@@ -266,7 +266,7 @@ export function MemoryProviderForm({
           onChange={(options) => edit({ options })}
           rows={6}
           placeholder='{"mapping": {"search": {"tool": "search_memory", ...}}}'
-          description="One JSON object. Leave it empty for a server that offers Otari's memory tools; map another server's tools here."
+          description="One JSON object, stored as written and not secret: the key goes in API key, never in a mapping. Leave it empty for a server that offers Otari's memory tools; map another server's tools here."
           isInvalid={errors.options !== undefined}
           errorMessage={errors.options}
         />

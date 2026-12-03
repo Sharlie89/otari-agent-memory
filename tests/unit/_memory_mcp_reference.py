@@ -4,7 +4,8 @@ It is the protocol's reference provider (``_memory_provider_reference.ReferenceP
 binding: the tools Otari's own memory lists, with its very schemas, and ``memory_recall``, ``memory_erase`` and
 ``memory_capabilities``. Each call is turned into the HTTP binding's request, with the context from the call's
 ``_meta``, so the two transports share one store and one set of semantics. ``task_writes`` makes
-``memory_propose`` a tool the server takes as a task, as one that extracts with a model would.
+``memory_propose`` a tool the server takes as a task, as one that extracts with a model would, and ``missing``
+leaves tools out of the listing, as an incomplete server would.
 """
 
 from __future__ import annotations
@@ -58,6 +59,7 @@ class McpReferenceServer:
     store: ReferenceProvider = field(default_factory=ReferenceProvider)
     token: str | None = None
     task_writes: bool = False
+    missing: frozenset[str] = frozenset()
     sessions: list[str] = field(default_factory=list)
     calls: list[tuple[str, dict[str, Any], dict[str, Any]]] = field(default_factory=list)
 
@@ -81,7 +83,7 @@ class McpReferenceServer:
         if request.headers.get("Mcp-Session-Id") not in self.sessions:
             return httpx.Response(404)
         if method == "tools/list":
-            tools = [*mcp_tool_definitions(), *_EXTRA_TOOLS]
+            tools = [tool for tool in [*mcp_tool_definitions(), *_EXTRA_TOOLS] if tool["name"] not in self.missing]
             if self.task_writes:
                 tools = [
                     {**tool, "execution": {"taskSupport": "optional"}} if tool["name"] == "memory_propose" else tool

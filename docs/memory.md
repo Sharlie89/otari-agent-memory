@@ -708,15 +708,20 @@ its address is the server's MCP endpoint. It works in one of two ways:
   Its capabilities are asked of its `memory_capabilities` tool, or read from
   which tools it lists. Who each call is for travels in the call's `_meta`, never
   in its arguments.
-- **A mapping**, for a server that already exists with tools of its own, such as
-  MCP's reference `server-memory` or OpenMemory. The operator writes, in the
-  provider's options, which tool searches, writes, reads and forgets, where each
-  argument comes from, how the results read, and which capabilities the server
-  has. It is data Otari checks when it is saved, never a template it runs: an
-  argument is fed from a fixed list of sources or is a constant. Unless the
-  mapping says the server keeps one memory every workspace shares, every tool is
-  sent the workspace id, which the server must keep workspaces apart by. The
+- **A mapping**, for a server that already exists with tools of its own. The
+  operator writes, in the provider's options, which tool searches, writes,
+  reads, forgets and erases a workspace, where each argument comes from, how the
+  results read, and which capabilities the server has. It is data Otari checks
+  when it is saved, never a template it runs: an argument is fed from a fixed
+  list of sources or is a constant. Unless the mapping says the server keeps one
+  memory every workspace shares, every tool is sent the workspace id, which the
+  server must keep workspaces apart by. The
   [any-memory README](../any-memory/README.md#mcp) gives the format.
+
+Either way, the server must be able to erase one workspace's memory: a server
+without `memory_erase` fails its connection test, which names the missing tool,
+and a mapping without `erase` is refused when it is saved. Deleting a
+workspace's data does not depend on what a server chose to offer.
 
 A write a server takes as an MCP task, or answers `pending`, is `pending`: Otari
 does not wait while the server extracts. Otari keeps one MCP session per
@@ -807,6 +812,11 @@ curl -X POST "$OTARI_URL/api/v1/memory/providers" \
   the header its key travels in where the server does not take a bearer
   credential. On the page they are one JSON object in **Options**. Changing them
   asks the provider again what it can do.
+- **Options are not secret.** They are stored as written and returned by the
+  list. A key goes in the key field, which is stored encrypted and sent as the
+  credential, never in a mapping constant: a constant under an argument named
+  like a credential (`authorization`, `api_key`, `token`, `secret`,
+  `password`, and the like) is refused.
 - **The key is stored encrypted** under `OTARI_SECRET_KEY`, as a hosted
   provider's is, and never returned: the list shows its last four characters.
   The address is checked as a hosted provider's is, and shown without any
