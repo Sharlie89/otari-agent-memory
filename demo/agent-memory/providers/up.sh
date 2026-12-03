@@ -9,7 +9,8 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 DEMO="$(dirname "$HERE")"
-ROOT="$(cd "$DEMO/../.." && pwd)"
+# OTARI_DIR: the checkout the gateway runs from (default: the one this demo is in).
+ROOT="$(cd "${OTARI_DIR:-$DEMO/../..}" && pwd)"
 ENV_FILE="$HERE/.env"
 UV=(uvx --from uv==0.13.8 uv)
 API=http://127.0.0.1:8030/api/v1

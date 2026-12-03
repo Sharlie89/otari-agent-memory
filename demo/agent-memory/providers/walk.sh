@@ -4,6 +4,8 @@
 # tail -f provider.log
 # Step 11 uses EverOS, a real third-party memory service: run ./everos-up.sh first (it needs Ollama; stop it with
 # ./everos-down.sh). Without EverOS on :8050 that step says so and is skipped; the rest of the walk is unchanged.
+# Step 13 needs a gateway that meters provider calls (GET /organizations/me/usage/memory-providers); on one that does
+# not, it says so and the walk ends there.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 set -a; . "$HERE/.env"; . "$HERE/keys.env"; set +a
@@ -298,6 +300,70 @@ done
 KEEP=mode,baseline_provider,challenger_provider,memory,challenger,activity,comparison_blocked admin GET "/workspaces/$WS/memory/experiment"
 expect "sessions split between memory (A) and challenger (B), activity per arm"
 admin DELETE "/workspaces/$WS/memory/experiment"
+pause
+
+heading "Step 13: what the calls to a provider cost"
+USAGE="/organizations/me/usage/memory-providers"
+if [ "$(curl -s -o /dev/null -w '%{http_code}' "$API$USAGE" -H "Authorization: Bearer $OTARI_MASTER_KEY")" = 404 ]; then
+  say "This gateway does not meter provider calls (no $USAGE): step skipped. It needs a build with memory provider usage."
+else
+  say "Every call Otari makes to a provider is metered, but costs money only at a rate the operator sets. Steps 4 to 12 ran with none:"
+  provider_usage() {
+    curl -s "$API$USAGE?workspace_id=$WS" -H "Authorization: Bearer $OTARI_MASTER_KEY" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+def line(label, r):
+    outcomes = ", ".join("%s %d" % (k, v) for k, v in sorted(r["outcomes"].items()))
+    latency = "%.0f ms mean, %d ms max" % (r["mean_latency_ms"], r["max_latency_ms"]) if r["calls"] else "-"
+    cost = "$%.4f" % r["cost"] if r["cost"] is not None else "no cost"
+    print("  %-22s %4d calls  [%s]  %s  %s (%d priced, %d unpriced)" % (label, r["calls"], outcomes, latency, cost, r["priced_calls"], r["unpriced_calls"]))
+line("all providers", d["totals"])
+for p in d["providers"]:
+    line(p["provider_name"] + " (" + p["provider_type"] + ")", p)
+    for o in p["operations"]:
+        line("    " + o["operation"], o)'
+  }
+  provider_usage
+  expect "calls counted and timed per operation and outcome, with no cost and every answered call unpriced"
+  pause
+
+  say "The operator sets a rate on the provider: 0.001 USD per call. A call is priced when it is made, so what ran above stays unpriced."
+  KEEP=name,pricing admin PATCH "/memory/providers/$REF" '{"pricing":{"per_call":0.001}}'
+  if [ -n "${EV:-}" ]; then
+    KEEP=name,pricing admin PATCH "/memory/providers/$EV" '{"pricing":{"per_call":0.001}}'
+    say "The workspace goes back to EverOS for a moment, so its calls are priced too:"
+    KEEP=mode,provider_id admin PUT "/workspaces/$WS/memory/provider" "{\"mode\":\"external\",\"provider_id\":\"$EV\"}" >/dev/null
+    tool BOB memory_search '{"query":"status page"}' >/dev/null
+    ask BOB "Where is our customer-facing status page? One sentence." >/dev/null
+    KEEP=mode,pinned admin PUT "/workspaces/$WS/memory/provider" '{"mode":"builtin"}' >/dev/null
+  fi
+  say "The report adds the provider's cost to each session's model cost, and the local model has no price, so it gets a made-up one (0.10 and 0.20 USD per million tokens):"
+  KEEP=model_key,input_price_per_million,output_price_per_million admin POST /pricing "{\"model_key\":\"$MODEL\",\"input_price_per_million\":0.1,\"output_price_per_million\":0.2}"
+  say "Step 12's experiment is gone, and a rate set now prices only calls made from now on, so the A/B runs again, shorter, with the rate in force:"
+  admin PUT "/workspaces/$WS/memory/experiment" "{\"challenger_provider\":\"$REF\",\"holdout_percent\":0}" >/dev/null
+  for i in $(seq 1 8); do
+    printf '%s  session %s:%s ' "$DIM" "$i" "$OFF"
+    ask BOB "Where is our customer-facing status page? One sentence." -H "Otari-Conversation-Id: providers-demo-priced-$i" | grep -i 'arm' || echo
+  done
+  say "The usage rows are written in batches about once a second; waiting for the flush."
+  sleep 3
+  provider_usage
+  expect "the calls made since the rate was set are priced (0.001 each); the earlier ones stay unpriced"
+  say "The A/B report now folds the priced provider calls into each session's cost:"
+  KEEP=cost_includes_provider_calls admin GET "/workspaces/$WS/memory/experiment"
+  python3 - "$HERE/.last.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+for arm in ("memory", "challenger"):
+    a = d.get(arm) or {}
+    c = a.get("cost_per_session")
+    print("  arm %-10s %2d sessions, cost per session: %s" % (arm, a.get("sessions", 0), "$%.6f" % c if c is not None else "none (no price for the model)"))
+print("  cost_includes_provider_calls:", d["cost_includes_provider_calls"])
+PY
+  expect "cost_includes_provider_calls true, and arm B (the provider) costs about 0.001 USD more per session than arm A, one priced recall each"
+  admin DELETE "/workspaces/$WS/memory/experiment" >/dev/null
+  say "In the dashboard: Sessions, Memory providers (every workspace, by provider and operation), and this workspace's Memory tab (its last 30 days)."
+fi
 
 heading "End"
 say "Provider: tail provider.log. Gateway: gateway.log. Dashboard: http://127.0.0.1:8030 (master key in providers/.env)."

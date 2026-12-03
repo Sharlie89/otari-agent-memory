@@ -35,6 +35,19 @@ cd demo/agent-memory/providers
 ./walk.sh                  # one step per keypress; DEMO_AUTO=1 ./walk.sh runs straight through
 ```
 
+Step 13 reads `GET /api/v1/organizations/me/usage/memory-providers`, the route that reports metered provider calls. On a
+gateway without that route it says so and the walk ends there. It sets a rate on the reference provider (and on
+EverOS when step 11 ran) and a made-up price on the local model, then runs a second, shorter A/B, because step 12's
+experiment is over and a rate prices only the calls made after it. In the dashboard, see **Sessions**, **Memory
+providers**, and the workspace's **Memory** tab.
+
+`OTARI_DIR` runs the gateway and the reference provider from another checkout of the repository (default: the one
+this demo is in), for example a branch with a feature the demo shows:
+
+```bash
+OTARI_DIR=../otari-other-worktree ./reset.sh   # reset.sh runs up.sh, which reads it
+```
+
 Run `./reset.sh` before walking again (it drops the database and the keys and seeds a fresh one). `./down.sh` and
 `./everos-down.sh` stop what the scripts started; the database and the containers stay.
 
@@ -58,3 +71,4 @@ or paste them. Watch the provider's side in another terminal with `tail -f provi
 | 10 | The emergency shutoff: requests keep working without memory. |
 | 11 | EverOS, a real third-party service: capabilities, asynchronous extraction, recall, and forgetting without an author. Skipped when EverOS is not running. |
 | 12 | An A/B experiment between the built-in memory and the provider. |
+| 13 | What the calls to a provider cost: usage by operation, outcome and latency, a rate set on the provider, and the A/B report with that cost in each session. Needs a gateway that meters provider calls; skipped on one that does not. |
