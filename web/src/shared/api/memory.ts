@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import type {
   MemoryExperiment,
+  MemoryExperimentStartRequest,
   MemoryReviewQueue,
   OrganizationMemory,
   UpdateOrganizationMemoryRequest,
@@ -95,18 +96,57 @@ export function useSetWorkspaceMemory() {
   })
 }
 
-// What memory saves the workspace: the running savings experiment, or the last one.
+// What memory saves the workspace, or which provider serves it best: the running experiment, or the last one.
 export function useMemoryExperiment(workspaceId: string, enabled: boolean) {
   return useQuery({
     queryKey: memoryExperimentKey(workspaceId),
     meta: workspaceMeta(workspaceId),
-    queryFn: () =>
-      apiFetch<MemoryExperiment>(
-        `/workspaces/${encodeURIComponent(workspaceId)}/memory/experiment`,
-      ),
+    queryFn: () => apiFetch<MemoryExperiment>(experimentUrl(workspaceId)),
     enabled,
     staleTime: 30_000,
   })
+}
+
+function experimentUrl(workspaceId: string) {
+  return `/workspaces/${encodeURIComponent(workspaceId)}/memory/experiment`
+}
+
+// Starting or stopping answers the report, and changes the switches' view of the experiment.
+function useExperimentChange<Variables>(
+  workspaceId: string,
+  request: (variables: Variables) => Promise<MemoryExperiment>,
+) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: request,
+    onSuccess: (data) => {
+      queryClient.setQueryData(memoryExperimentKey(workspaceId), data)
+      void queryClient.invalidateQueries({
+        queryKey: workspaceMemoryKey(workspaceId),
+      })
+    },
+  })
+}
+
+// Deals the workspace's sessions afresh: memory against none, or two providers.
+export function useStartMemoryExperiment(workspaceId: string) {
+  return useExperimentChange(
+    workspaceId,
+    (body: MemoryExperimentStartRequest) =>
+      apiFetch<MemoryExperiment>(experimentUrl(workspaceId), {
+        method: "PUT",
+        body: JSON.stringify(body),
+      }),
+  )
+}
+
+// Stops the running experiment and keeps its results on show.
+export function useStopMemoryExperiment(workspaceId: string) {
+  return useExperimentChange(workspaceId, () =>
+    apiFetch<MemoryExperiment>(experimentUrl(workspaceId), {
+      method: "DELETE",
+    }),
+  )
 }
 
 // The shared proposals the consolidator held for an admin. Read only by the

@@ -754,6 +754,8 @@ export type UpdateWorkspaceMemoryRequest = Schemas["WorkspaceMemoryUpdate"]
 export type WorkspaceMemoryErased = Schemas["WorkspaceMemoryErased"]
 export type MemoryExperiment = Schemas["MemoryExperimentPublic"]
 export type MemoryExperimentArm = Schemas["ArmSummaryPublic"]
+export type MemoryExperimentActivity = Schemas["ArmActivityPublic"]
+export type MemoryExperimentStartRequest = Schemas["MemoryExperimentStart"]
 export type MemoryExperimentDifference = Schemas["DifferencePublic"]
 // The shared proposals the consolidator held for an admin, and the entry each would change.
 export type MemoryReviewQueue = Schemas["MemoryReviewQueuePublic"]

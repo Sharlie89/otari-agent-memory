@@ -2628,6 +2628,10 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
         "repository": "gateway/repositories/memory/read_repository.py",
         "baseline": (),
     },
+    "gateway.models.memory.MemoryProviderEvent": {
+        "repository": "gateway/repositories/memory/provider_event_repository.py",
+        "baseline": (),
+    },
     "gateway.models.memory.MemoryOrganizationSettings": {
         "repository": "gateway/repositories/memory/organization_settings_repository.py",
         "baseline": (),

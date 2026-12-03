@@ -47,6 +47,7 @@ from gateway.log_config import logger
 from gateway.ports.content_key_port import ContentKeyPort
 from gateway.ports.memory_ranking_port import RankCandidate
 from gateway.schemas.memory import (
+    ArmActivityPublic,
     ArmSummaryPublic,
     DifferencePublic,
     EngineForgetRequest,
@@ -56,22 +57,29 @@ from gateway.schemas.memory import (
     HeldProposalPublic,
     MemoryCallsPublic,
     MemoryExperimentPublic,
+    MemoryExperimentStart,
     MemoryReviewQueuePublic,
+    OperationActivityPublic,
     OrganizationMemoryPublic,
     OrganizationMemoryUpdate,
+    ProviderChoicePublic,
     ReviewedEntryPublic,
     WorkspaceMemoryErased,
     WorkspaceMemoryPublic,
     WorkspaceMemoryUpdate,
 )
 from gateway.services.memory import (
+    ArmActivity,
     ArmSummary,
     Difference,
+    ExperimentReport,
+    ExperimentStart,
     HeldProposal,
     MemoryAccess,
     MemoryCaller,
     MemoryConsolidator,
     MemoryTools,
+    OperationActivity,
     SwitchChange,
     ToolOutcome,
     WorkspaceMemory,
@@ -205,6 +213,8 @@ def _workspace_public(memory: WorkspaceMemory, config: GatewayConfig) -> Workspa
         experiment_holdout_percent=memory.experiment_holdout_percent,
         experiment_started_at=memory.experiment_started_at,
         experiment_ended_at=memory.experiment_ended_at,
+        experiment_baseline_provider=memory.experiment_baseline_provider,
+        experiment_challenger_provider=memory.experiment_challenger_provider,
         entries=memory.entries,
         proposals_waiting=memory.proposals_waiting,
         proposals_held=memory.proposals_held,
@@ -263,34 +273,99 @@ async def set_workspace_memory(
     return _workspace_public(await service.change_switches(current_identity, workspace_id, change), config)
 
 
+def _operation_public(operation: OperationActivity) -> OperationActivityPublic:
+    return OperationActivityPublic(**dataclasses.asdict(operation))
+
+
+def _activity_public(activity: ArmActivity) -> ArmActivityPublic:
+    return ArmActivityPublic(
+        arm="challenger" if activity.arm == "challenger" else "memory",
+        provider=activity.provider,
+        recall=_operation_public(activity.recall),
+        search=_operation_public(activity.search),
+        add=_operation_public(activity.add),
+        writes_accepted=activity.writes_accepted,
+        writes_pending=activity.writes_pending,
+        writes_held=activity.writes_held,
+        fallbacks=activity.fallbacks,
+    )
+
+
+def _experiment_public(workspace_id: uuid.UUID, report: ExperimentReport) -> MemoryExperimentPublic:
+    return MemoryExperimentPublic(
+        workspace_id=workspace_id,
+        mode=report.mode,
+        holdout_percent=report.holdout_percent,
+        started_at=report.started_at,
+        ended_at=report.ended_at,
+        baseline_provider=report.baseline_provider,
+        challenger_provider=report.challenger_provider,
+        min_sessions=report.min_sessions,
+        control=_arm_public(report.control),
+        memory=_arm_public(report.memory),
+        challenger=_arm_public(report.challenger) if report.challenger is not None else None,
+        tokens=_difference_public(report.tokens),
+        cost=_difference_public(report.cost),
+        provider_tokens=_difference_public(report.provider_tokens),
+        provider_cost=_difference_public(report.provider_cost),
+        memory_calls={
+            endpoint: MemoryCallsPublic(
+                calls=use.calls, input_tokens=use.input_tokens, output_tokens=use.output_tokens, cost=use.cost
+            )
+            for endpoint, use in report.memory_calls.items()
+        },
+        memory_call_tokens_per_session=report.memory_call_tokens_per_session,
+        memory_call_cost_per_session=report.memory_call_cost_per_session,
+        cost_includes_memory_calls=report.cost_includes_memory_calls,
+        recalls=report.recalls,
+        recalls_with_results=report.recalls_with_results,
+        searches=report.searches,
+        activity=[_activity_public(activity) for activity in report.activity],
+        current_provider=ProviderChoicePublic(id=report.current_provider.id, label=report.current_provider.label),
+        available_providers=[
+            ProviderChoicePublic(id=choice.id, label=choice.label) for choice in report.available_providers
+        ],
+        comparison_blocked=report.comparison_blocked,
+        comparison_blocked_message=report.comparison_blocked_message,
+    )
+
+
 @workspace_router.get("/experiment")
 async def get_memory_experiment(
     service: MemoryServiceDep, current_identity: CurrentIdentity, workspace_id: uuid.UUID
 ) -> MemoryExperimentPublic:
-    """What memory saves this workspace: its sessions served without memory against those served with it.
+    """What memory saves this workspace, or which memory provider serves it best, as sessions dealt into arms.
 
-    The running savings experiment, or the last one once stopped. The same managers as the switches.
+    The running experiment, or the last one once stopped. The same managers as the switches.
     """
-    report = await service.experiment_report(current_identity, workspace_id)
-    return MemoryExperimentPublic(
-        workspace_id=workspace_id,
-        holdout_percent=report.holdout_percent,
-        started_at=report.started_at,
-        ended_at=report.ended_at,
-        min_sessions=report.min_sessions,
-        control=_arm_public(report.control),
-        memory=_arm_public(report.memory),
-        tokens=_difference_public(report.tokens),
-        cost=_difference_public(report.cost),
-        memory_calls={
-            endpoint: MemoryCallsPublic(calls=use.calls, input_tokens=use.input_tokens, output_tokens=use.output_tokens)
-            for endpoint, use in report.memory_calls.items()
-        },
-        memory_call_tokens_per_session=report.memory_call_tokens_per_session,
-        recalls=report.recalls,
-        recalls_with_results=report.recalls_with_results,
-        searches=report.searches,
+    return _experiment_public(workspace_id, await service.experiment_report(current_identity, workspace_id))
+
+
+@workspace_router.put("/experiment")
+async def start_memory_experiment(
+    service: MemoryServiceDep, current_identity: CurrentIdentity, workspace_id: uuid.UUID, body: MemoryExperimentStart
+) -> MemoryExperimentPublic:
+    """Start an experiment, dealing the workspace's sessions afresh.
+
+    With no ``challenger_provider`` it serves ``holdout_percent`` of sessions without memory. With one it serves
+    half of the other sessions from that provider and half from the workspace's own, and ``holdout_percent`` may be
+    0. The same experiment started again keeps running. The same managers as the switches.
+    """
+    await service.start_experiment(
+        current_identity,
+        workspace_id,
+        ExperimentStart(holdout_percent=body.holdout_percent, challenger_provider=body.challenger_provider),
     )
+    return _experiment_public(workspace_id, await service.experiment_report(current_identity, workspace_id))
+
+
+@workspace_router.delete("/experiment")
+async def stop_memory_experiment(
+    service: MemoryServiceDep, current_identity: CurrentIdentity, workspace_id: uuid.UUID
+) -> MemoryExperimentPublic:
+    """Stop the running experiment, keeping its results until another starts. None running changes nothing."""
+    await service.stop_experiment(current_identity, workspace_id)
+    return _experiment_public(workspace_id, await service.experiment_report(current_identity, workspace_id))
 
 
 @workspace_router.delete("")

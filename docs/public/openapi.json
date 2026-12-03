@@ -2359,6 +2359,74 @@
         "title": "AppTokenResponse",
         "type": "object"
       },
+      "ArmActivityPublic": {
+        "description": "What an arm's memory provider did, from the calls recorded for sessions in the arm.",
+        "properties": {
+          "add": {
+            "$ref": "#/components/schemas/OperationActivityPublic",
+            "description": "Writes agents offered."
+          },
+          "arm": {
+            "enum": [
+              "memory",
+              "challenger"
+            ],
+            "title": "Arm",
+            "type": "string"
+          },
+          "fallbacks": {
+            "description": "Calls that failed or ran out of time, each answered without memory.",
+            "title": "Fallbacks",
+            "type": "integer"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          },
+          "recall": {
+            "$ref": "#/components/schemas/OperationActivityPublic",
+            "description": "Automatic recall."
+          },
+          "search": {
+            "$ref": "#/components/schemas/OperationActivityPublic",
+            "description": "Searches agents ran with memory's tool."
+          },
+          "writes_accepted": {
+            "title": "Writes Accepted",
+            "type": "integer"
+          },
+          "writes_held": {
+            "description": "Writes held for an admin.",
+            "title": "Writes Held",
+            "type": "integer"
+          },
+          "writes_pending": {
+            "description": "Writes waiting to be decided, as Otari's own consolidator takes them.",
+            "title": "Writes Pending",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "arm",
+          "provider",
+          "recall",
+          "search",
+          "add",
+          "writes_accepted",
+          "writes_pending",
+          "writes_held",
+          "fallbacks"
+        ],
+        "title": "ArmActivityPublic",
+        "type": "object"
+      },
       "ArmSummaryPublic": {
         "description": "One arm of the savings experiment, per session.",
         "properties": {
@@ -16546,6 +16614,18 @@
             "title": "Calls",
             "type": "integer"
           },
+          "cost": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "USD; null where a model has no price.",
+            "title": "Cost"
+          },
           "input_tokens": {
             "title": "Input Tokens",
             "type": "integer"
@@ -16558,7 +16638,8 @@
         "required": [
           "calls",
           "input_tokens",
-          "output_tokens"
+          "output_tokens",
+          "cost"
         ],
         "title": "MemoryCallsPublic",
         "type": "object"
@@ -16578,8 +16659,88 @@
         "type": "string"
       },
       "MemoryExperimentPublic": {
-        "description": "What memory saves a workspace: sessions served without it against sessions served with it.\n\nCounts only requests that name their session, made through the gateway while the experiment ran.",
+        "description": "What memory saves a workspace, or which provider serves it best: sessions dealt into arms and compared.\n\nCounts only requests that name their session, made through the gateway while the experiment ran. In a\nprovider comparison, ``memory`` is arm A (the workspace's own provider), ``challenger`` is arm B and\n``control`` is the optional holdout without memory.",
         "properties": {
+          "activity": {
+            "description": "What each arm's memory provider did, side by side.",
+            "items": {
+              "$ref": "#/components/schemas/ArmActivityPublic"
+            },
+            "title": "Activity",
+            "type": "array"
+          },
+          "available_providers": {
+            "description": "Providers a comparison may be started against, as the workspace could choose them; empty where none is offered.",
+            "items": {
+              "$ref": "#/components/schemas/ProviderChoicePublic"
+            },
+            "title": "Available Providers",
+            "type": "array"
+          },
+          "baseline_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Arm A's provider in a provider comparison.",
+            "title": "Baseline Provider"
+          },
+          "challenger": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArmSummaryPublic"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Arm B; null outside a provider comparison."
+          },
+          "challenger_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Arm B's provider in a provider comparison.",
+            "title": "Challenger Provider"
+          },
+          "comparison_blocked": {
+            "anyOf": [
+              {
+                "enum": [
+                  "workspaces_may_not_choose",
+                  "no_other_provider",
+                  "unavailable"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why no provider is offered: workspaces_may_not_choose, the organization does not let workspaces choose a memory provider; no_other_provider, none other is connected or allowed; unavailable, the providers could not be read. Null where one is offered.",
+            "title": "Comparison Blocked"
+          },
+          "comparison_blocked_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The reason in words, for a person to read.",
+            "title": "Comparison Blocked Message"
+          },
           "control": {
             "$ref": "#/components/schemas/ArmSummaryPublic"
           },
@@ -16592,7 +16753,16 @@
                 "type": "null"
               }
             ],
-            "description": "USD per session; null without enough sessions or prices."
+            "description": "USD per session, memory less control, net of memory's own model calls where they are priced; null without enough sessions or prices."
+          },
+          "cost_includes_memory_calls": {
+            "description": "Whether the cost differences include memory's own model calls; false where one has no price.",
+            "title": "Cost Includes Memory Calls",
+            "type": "boolean"
+          },
+          "current_provider": {
+            "$ref": "#/components/schemas/ProviderChoicePublic",
+            "description": "The provider the workspace is served by now."
           },
           "ended_at": {
             "anyOf": [
@@ -16613,7 +16783,20 @@
           "memory": {
             "$ref": "#/components/schemas/ArmSummaryPublic"
           },
+          "memory_call_cost_per_session": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Their USD cost; null where a model has no price.",
+            "title": "Memory Call Cost Per Session"
+          },
           "memory_call_tokens_per_session": {
+            "description": "Memory's own model tokens charged to each session of an arm Otari's memory serves.",
             "title": "Memory Call Tokens Per Session",
             "type": "number"
           },
@@ -16629,6 +16812,44 @@
             "description": "Sessions each arm needs before the differences are estimated.",
             "title": "Min Sessions",
             "type": "integer"
+          },
+          "mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "memory_vs_none",
+                  "provider_comparison"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null before any experiment.",
+            "title": "Mode"
+          },
+          "provider_cost": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DifferencePublic"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "USD per session, the challenger less arm A."
+          },
+          "provider_tokens": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DifferencePublic"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Tokens per session, the challenger less arm A, net of memory's own model calls."
           },
           "recalls": {
             "description": "Turns automatic recall searched for.",
@@ -16666,7 +16887,7 @@
                 "type": "null"
               }
             ],
-            "description": "Tokens per session, net of memory's own model calls; null until each arm has min_sessions."
+            "description": "Tokens per session, memory less control, net of memory's own model calls; null until each arm has min_sessions or without a holdout."
           },
           "workspace_id": {
             "format": "uuid",
@@ -16676,21 +16897,64 @@
         },
         "required": [
           "workspace_id",
+          "mode",
           "holdout_percent",
           "started_at",
           "ended_at",
+          "baseline_provider",
+          "challenger_provider",
           "min_sessions",
           "control",
           "memory",
+          "challenger",
           "tokens",
           "cost",
+          "provider_tokens",
+          "provider_cost",
           "memory_calls",
           "memory_call_tokens_per_session",
+          "memory_call_cost_per_session",
+          "cost_includes_memory_calls",
           "recalls",
           "recalls_with_results",
-          "searches"
+          "searches",
+          "activity",
+          "current_provider",
+          "available_providers",
+          "comparison_blocked",
+          "comparison_blocked_message"
         ],
         "title": "MemoryExperimentPublic",
+        "type": "object"
+      },
+      "MemoryExperimentStart": {
+        "additionalProperties": false,
+        "description": "What an experiment is started as.",
+        "properties": {
+          "challenger_provider": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Makes it a provider comparison: the id of the memory provider that serves arm B, one of the experiment's available_providers (a provider id, or otari for Otari's own memory). Arm A is the provider the workspace is served by now.",
+            "title": "Challenger Provider"
+          },
+          "holdout_percent": {
+            "default": 0,
+            "description": "The share of sessions served without memory. At least 1 for memory against none; 0 to 50 beside a provider comparison.",
+            "maximum": 50.0,
+            "minimum": 0.0,
+            "title": "Holdout Percent",
+            "type": "integer"
+          }
+        },
+        "title": "MemoryExperimentStart",
         "type": "object"
       },
       "MemoryProviderCreate": {
@@ -19273,6 +19537,60 @@
           "purpose"
         ],
         "title": "OpenAIFileObject",
+        "type": "object"
+      },
+      "OperationActivityPublic": {
+        "description": "One operation's calls to an arm's memory provider.",
+        "properties": {
+          "calls": {
+            "title": "Calls",
+            "type": "integer"
+          },
+          "errors": {
+            "title": "Errors",
+            "type": "integer"
+          },
+          "max_latency_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Latency Ms"
+          },
+          "mean_latency_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mean Latency Ms"
+          },
+          "timeouts": {
+            "title": "Timeouts",
+            "type": "integer"
+          },
+          "with_results": {
+            "description": "Calls that returned at least one item.",
+            "title": "With Results",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "calls",
+          "with_results",
+          "errors",
+          "timeouts",
+          "mean_latency_ms",
+          "max_latency_ms"
+        ],
+        "title": "OperationActivityPublic",
         "type": "object"
       },
       "OrgProviderAvailableModelsPublic": {
@@ -24286,6 +24604,25 @@
           "list_models"
         ],
         "title": "ProviderCapabilitiesSchema",
+        "type": "object"
+      },
+      "ProviderChoicePublic": {
+        "description": "A memory provider an experiment may name.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label"
+        ],
+        "title": "ProviderChoicePublic",
         "type": "object"
       },
       "ProviderEndpointCreateRequest": {
@@ -36028,6 +36365,30 @@
             "title": "Entries",
             "type": "object"
           },
+          "experiment_baseline_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The memory provider arm A of the last provider comparison was served by; null for any other.",
+            "title": "Experiment Baseline Provider"
+          },
+          "experiment_challenger_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The provider arm B of the last provider comparison was served by; null for any other.",
+            "title": "Experiment Challenger Provider"
+          },
           "experiment_ended_at": {
             "anyOf": [
               {
@@ -36180,6 +36541,8 @@
           "experiment_holdout_percent",
           "experiment_started_at",
           "experiment_ended_at",
+          "experiment_baseline_provider",
+          "experiment_challenger_provider",
           "entries",
           "proposals_waiting",
           "proposals_held"
@@ -69973,8 +70336,58 @@
       }
     },
     "/api/v1/workspaces/{workspace_id}/memory/experiment": {
+      "delete": {
+        "description": "Stop the running experiment, keeping its results until another starts. None running changes nothing.",
+        "operationId": "memory-stop_memory_experiment",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryExperimentPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Stop Memory Experiment",
+        "tags": [
+          "memory"
+        ]
+      },
       "get": {
-        "description": "What memory saves this workspace: its sessions served without memory against those served with it.\n\nThe running savings experiment, or the last one once stopped. The same managers as the switches.",
+        "description": "What memory saves this workspace, or which memory provider serves it best, as sessions dealt into arms.\n\nThe running experiment, or the last one once stopped. The same managers as the switches.",
         "operationId": "memory-get_memory_experiment",
         "parameters": [
           {
@@ -70019,6 +70432,66 @@
           }
         ],
         "summary": "Get Memory Experiment",
+        "tags": [
+          "memory"
+        ]
+      },
+      "put": {
+        "description": "Start an experiment, dealing the workspace's sessions afresh.\n\nWith no ``challenger_provider`` it serves ``holdout_percent`` of sessions without memory. With one it serves\nhalf of the other sessions from that provider and half from the workspace's own, and ``holdout_percent`` may be\n0. The same experiment started again keeps running. The same managers as the switches.",
+        "operationId": "memory-start_memory_experiment",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MemoryExperimentStart"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryExperimentPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Start Memory Experiment",
         "tags": [
           "memory"
         ]

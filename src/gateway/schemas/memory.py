@@ -201,6 +201,12 @@ class WorkspaceMemoryPublic(BaseModel):
     )
     experiment_started_at: datetime | None = Field(description="When the last savings experiment began.")
     experiment_ended_at: datetime | None = Field(description="When it stopped; null while it runs.")
+    experiment_baseline_provider: str | None = Field(
+        description="The memory provider arm A of the last provider comparison was served by; null for any other."
+    )
+    experiment_challenger_provider: str | None = Field(
+        description="The provider arm B of the last provider comparison was served by; null for any other."
+    )
     entries: dict[str, int] = Field(description="Entry versions the workspace holds, by status.")
     proposals_waiting: int = Field(
         description="Proposals the consolidator has not decided yet, those an admin approved included."
@@ -260,30 +266,117 @@ class MemoryCallsPublic(BaseModel):
     calls: int
     input_tokens: int
     output_tokens: int
+    cost: float | None = Field(description="USD; null where a model has no price.")
+
+
+class MemoryExperimentStart(BaseModel):
+    """What an experiment is started as."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    holdout_percent: int = Field(
+        default=0,
+        ge=0,
+        le=50,
+        description="The share of sessions served without memory. At least 1 for memory against none; 0 to 50 "
+        "beside a provider comparison.",
+    )
+    challenger_provider: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=64,
+        description="Makes it a provider comparison: the id of the memory provider that serves arm B, one of the "
+        "experiment's available_providers (a provider id, or otari for Otari's own memory). Arm A is the provider "
+        "the workspace is served by now.",
+    )
+
+
+class ProviderChoicePublic(BaseModel):
+    """A memory provider an experiment may name."""
+
+    id: str
+    label: str
+
+
+class OperationActivityPublic(BaseModel):
+    """One operation's calls to an arm's memory provider."""
+
+    calls: int
+    with_results: int = Field(description="Calls that returned at least one item.")
+    errors: int
+    timeouts: int
+    mean_latency_ms: float | None
+    max_latency_ms: int | None
+
+
+class ArmActivityPublic(BaseModel):
+    """What an arm's memory provider did, from the calls recorded for sessions in the arm."""
+
+    arm: Literal["memory", "challenger"]
+    provider: str | None
+    recall: OperationActivityPublic = Field(description="Automatic recall.")
+    search: OperationActivityPublic = Field(description="Searches agents ran with memory's tool.")
+    add: OperationActivityPublic = Field(description="Writes agents offered.")
+    writes_accepted: int
+    writes_pending: int = Field(description="Writes waiting to be decided, as Otari's own consolidator takes them.")
+    writes_held: int = Field(description="Writes held for an admin.")
+    fallbacks: int = Field(description="Calls that failed or ran out of time, each answered without memory.")
 
 
 class MemoryExperimentPublic(BaseModel):
-    """What memory saves a workspace: sessions served without it against sessions served with it.
+    """What memory saves a workspace, or which provider serves it best: sessions dealt into arms and compared.
 
-    Counts only requests that name their session, made through the gateway while the experiment ran.
+    Counts only requests that name their session, made through the gateway while the experiment ran. In a
+    provider comparison, ``memory`` is arm A (the workspace's own provider), ``challenger`` is arm B and
+    ``control`` is the optional holdout without memory.
     """
 
     workspace_id: uuid.UUID
+    mode: Literal["memory_vs_none", "provider_comparison"] | None = Field(description="Null before any experiment.")
     holdout_percent: int
     started_at: datetime | None
     ended_at: datetime | None
+    baseline_provider: str | None = Field(description="Arm A's provider in a provider comparison.")
+    challenger_provider: str | None = Field(description="Arm B's provider in a provider comparison.")
     min_sessions: int = Field(description="Sessions each arm needs before the differences are estimated.")
     control: ArmSummaryPublic
     memory: ArmSummaryPublic
+    challenger: ArmSummaryPublic | None = Field(description="Arm B; null outside a provider comparison.")
     tokens: DifferencePublic | None = Field(
-        description="Tokens per session, net of memory's own model calls; null until each arm has min_sessions."
+        description="Tokens per session, memory less control, net of memory's own model calls; null until each "
+        "arm has min_sessions or without a holdout."
     )
-    cost: DifferencePublic | None = Field(description="USD per session; null without enough sessions or prices.")
+    cost: DifferencePublic | None = Field(
+        description="USD per session, memory less control, net of memory's own model calls where they are priced; "
+        "null without enough sessions or prices."
+    )
+    provider_tokens: DifferencePublic | None = Field(
+        description="Tokens per session, the challenger less arm A, net of memory's own model calls."
+    )
+    provider_cost: DifferencePublic | None = Field(description="USD per session, the challenger less arm A.")
     memory_calls: dict[str, MemoryCallsPublic] = Field(description="Memory's own model calls, by endpoint.")
-    memory_call_tokens_per_session: float
+    memory_call_tokens_per_session: float = Field(
+        description="Memory's own model tokens charged to each session of an arm Otari's memory serves."
+    )
+    memory_call_cost_per_session: float | None = Field(description="Their USD cost; null where a model has no price.")
+    cost_includes_memory_calls: bool = Field(
+        description="Whether the cost differences include memory's own model calls; false where one has no price."
+    )
     recalls: int = Field(description="Turns automatic recall searched for.")
     recalls_with_results: int = Field(description="Turns it added something to.")
     searches: int = Field(description="Searches agents ran with memory's tool.")
+    activity: list[ArmActivityPublic] = Field(description="What each arm's memory provider did, side by side.")
+    current_provider: ProviderChoicePublic = Field(description="The provider the workspace is served by now.")
+    available_providers: list[ProviderChoicePublic] = Field(
+        description="Providers a comparison may be started against, as the workspace could choose them; empty where "
+        "none is offered."
+    )
+    comparison_blocked: Literal["workspaces_may_not_choose", "no_other_provider", "unavailable"] | None = Field(
+        description="Why no provider is offered: workspaces_may_not_choose, the organization does not let workspaces "
+        "choose a memory provider; no_other_provider, none other is connected or allowed; unavailable, the providers "
+        "could not be read. Null where one is offered."
+    )
+    comparison_blocked_message: str | None = Field(description="The reason in words, for a person to read.")
 
 
 class ReviewedEntryPublic(BaseModel):

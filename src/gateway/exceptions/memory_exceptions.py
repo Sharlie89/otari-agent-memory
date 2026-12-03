@@ -36,7 +36,7 @@ TOO_LONG = "That is longer than memory keeps. Shorten it to {limit} characters."
 REFUSED = "Memory does not keep {what}. Remove it and propose again."
 APPROVAL_REFUSED = "Memory does not keep {what}, so this proposal cannot be approved. Discard it instead."
 
-_WHAT = {
+WHAT = {
     "credential": "credentials or secrets",
     "private_key": "private keys",
     "email_address": "email addresses",
@@ -175,7 +175,7 @@ class MemoryRefusedError(TenancyValidationError):
     status_code = status.HTTP_422_UNPROCESSABLE_CONTENT
 
     def __init__(self, finding: str) -> None:
-        super().__init__(REFUSED.format(what=_WHAT.get(finding, "that")))
+        super().__init__(REFUSED.format(what=WHAT.get(finding, "that")))
         self.finding = finding
 
 
@@ -185,7 +185,7 @@ class MemoryApprovalRefusedError(TenancyValidationError):
     status_code = status.HTTP_422_UNPROCESSABLE_CONTENT
 
     def __init__(self, finding: str) -> None:
-        super().__init__(APPROVAL_REFUSED.format(what=_WHAT.get(finding, "that")))
+        super().__init__(APPROVAL_REFUSED.format(what=WHAT.get(finding, "that")))
         self.finding = finding
 
 
@@ -261,3 +261,9 @@ class MemoryProviderMovesUnconfirmedError(TenancyConflictError):
 
     def __init__(self, workspaces: int, with_memory: int) -> None:
         super().__init__(MOVES_UNCONFIRMED.format(workspaces=workspaces, with_memory=with_memory))
+
+
+class MemoryExperimentInvalidError(TenancyValidationError):
+    """An experiment that cannot start as asked. The message says what to change."""
+
+    status_code = status.HTTP_422_UNPROCESSABLE_CONTENT

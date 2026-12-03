@@ -6,6 +6,7 @@ from gateway.repositories.memory.entry_repository import EntryRepository
 from gateway.repositories.memory.key_repository import KeyRepository
 from gateway.repositories.memory.organization_settings_repository import OrganizationSettingsRepository
 from gateway.repositories.memory.proposal_repository import ProposalRepository
+from gateway.repositories.memory.provider_event_repository import ProviderEventRepository
 from gateway.repositories.memory.provider_repository import MemoryProviderRepository
 from gateway.repositories.memory.read_repository import ReadRepository
 from gateway.repositories.memory.settings_repository import SettingsRepository
@@ -23,6 +24,7 @@ class MemoryRepositories:
     signals: SignalRepository
     tombstones: TombstoneRepository
     reads: ReadRepository
+    provider_events: ProviderEventRepository
     settings: SettingsRepository
     organizations: OrganizationSettingsRepository
     providers: MemoryProviderRepository
@@ -37,6 +39,7 @@ class MemoryRepositories:
             signals=SignalRepository(uow),
             tombstones=TombstoneRepository(uow),
             reads=ReadRepository(uow),
+            provider_events=ProviderEventRepository(uow),
             settings=SettingsRepository(uow),
             organizations=OrganizationSettingsRepository(uow),
             providers=MemoryProviderRepository(uow),

@@ -55,9 +55,11 @@ class SessionTotals:
 
 @dataclass(frozen=True)
 class EndpointTotals:
-    """The calls to one endpoint, and the tokens they used."""
+    """The calls to one endpoint on one model, and the tokens they used."""
 
     endpoint: str
+    model: str
+    provider: str | None
     calls: int
     input_tokens: int
     output_tokens: int
@@ -645,10 +647,12 @@ class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
     async def endpoint_totals(
         self, workspace_id: uuid.UUID, *, since: datetime, until: datetime, endpoints: str
     ) -> list[EndpointTotals]:
-        """The calls in the window whose endpoint starts with ``endpoints``, by endpoint."""
+        """The calls in the window whose endpoint starts with ``endpoints``, by endpoint, model and provider."""
         result = await self.db.execute(
             select(
                 UsageLog.endpoint,
+                UsageLog.model,
+                UsageLog.provider,
                 func.count(),
                 func.sum(func.coalesce(UsageLog.prompt_tokens, 0)),
                 func.sum(func.coalesce(UsageLog.completion_tokens, 0)),
@@ -659,13 +663,18 @@ class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
                 UsageLog.timestamp < until,
                 UsageLog.endpoint.startswith(endpoints),
             )
-            .group_by(UsageLog.endpoint)
+            .group_by(UsageLog.endpoint, UsageLog.model, UsageLog.provider)
         )
         return [
             EndpointTotals(
-                endpoint=endpoint, calls=int(count), input_tokens=int(inputs or 0), output_tokens=int(outputs or 0)
+                endpoint=endpoint,
+                model=model,
+                provider=provider,
+                calls=int(count),
+                input_tokens=int(inputs or 0),
+                output_tokens=int(outputs or 0),
             )
-            for endpoint, count, inputs, outputs in result.all()
+            for endpoint, model, provider, count, inputs, outputs in result.all()
         ]
 
     async def reassign_owner(self, user_ids: Collection[str], to_user_id: str) -> None:

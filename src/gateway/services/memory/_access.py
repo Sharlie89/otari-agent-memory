@@ -50,7 +50,8 @@ from gateway.ports.memory_backend_port import (
     SearchFilters,
     WriteReceipt,
 )
-from gateway.ports.memory_backend_resolver_port import MemoryBackendResolver
+from gateway.ports.memory_backend_resolver_port import MemoryBackendChooser, MemoryBackendResolver
+from gateway.services.memory._experiment import ActivityEvent, ExperimentArm
 from gateway.services.memory._service import MemoryCaller, MemoryInForce, MemoryOffer, MemoryService, require_write
 
 
@@ -87,6 +88,12 @@ class MemoryAccess:
     async def offer(self, caller: MemoryCaller, session_label: str | None = None) -> MemoryOffer:
         """What memory the caller's request gets, by its workspace's switches and its session's experiment arm."""
         return await self._service.offer(caller, session_label)
+
+    async def record_activity(
+        self, caller: MemoryCaller, arm: ExperimentArm, provider: str, event: ActivityEvent
+    ) -> None:
+        """Keep one call a session in an experiment arm had answered, for the experiment's report."""
+        await self._service.record_activity(caller, arm, provider, event)
 
     async def recall(self, caller: MemoryCaller, turn: str, context: str | None = None) -> list[MemoryItem]:
         """What the caller's workspace holds on a request's newest turn, best first, at most its recall limit.
@@ -294,6 +301,21 @@ class MemoryAccess:
             return "policy"
         return None
 
+    def _backend_of(self, caller: MemoryCaller, ctx: MemoryContext) -> Awaitable[MemoryBackend]:
+        """The backend the call goes to: the workspace's own, or the provider an experiment serves the session from.
+
+        The override is resolved by the chooser, which holds it to what the workspace could choose, and the call
+        then runs through everything below as any call to that backend does: the guardrails, the review holds and
+        the tombstones Otari keeps for a backend that is not its own.
+        """
+        if caller.provider is None:
+            return self._backends.backend_for(ctx)
+        choose = getattr(self._backends, "backend_for_provider", None)
+        if choose is None:
+            return _failed("this deployment connects no other memory provider")
+        chooser: MemoryBackendChooser = self._backends  # type: ignore[assignment]
+        return chooser.backend_for_provider(ctx, caller.provider.provider_id)
+
     async def _open(self, caller: MemoryCaller, in_force: MemoryInForce) -> tuple[MemoryContext, MemoryBackend]:
         """The call's context, as Otari authorized it, and the backend the workspace's memory is kept in."""
         ctx = MemoryContext(
@@ -307,7 +329,7 @@ class MemoryAccess:
             manages_workspace=caller.is_manager,
             shares=in_force.workspace_scope,
         )
-        return ctx, await _answered(self._backends.backend_for(ctx))
+        return ctx, await _answered(self._backend_of(caller, ctx))
 
 
 async def _answered[T](call: Awaitable[T]) -> T:
@@ -316,6 +338,10 @@ async def _answered[T](call: Awaitable[T]) -> T:
         return await call
     except MemoryBackendError as exc:
         raise _refusal(exc) from exc
+
+
+async def _failed(reason: str) -> MemoryBackend:
+    raise MemoryBackendError(reason)
 
 
 def _refusal(exc: MemoryBackendError) -> TenancyError:

@@ -35,6 +35,9 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from gateway.models.base import Base, UtcDateTime
 
+# Longest id of a memory provider an experiment names.
+PROVIDER_ID_MAX_LENGTH: Final = 64
+
 MemoryScope = Literal["workspace", "member"]
 MemoryKind = Literal["fact", "decision", "procedure"]
 MemoryStatus = Literal["active", "superseded", "retired", "quarantined"]
@@ -368,6 +371,30 @@ class MemoryRead(Base):
     )
 
 
+class MemoryProviderEvent(Base):
+    """One call a session's memory provider answered during an experiment: its arm, outcome and latency.
+
+    Kept only while an experiment runs and only for sessions in an arm, so the report can set the providers'
+    activity side by side. It keeps no content, only counts, and goes with its workspace.
+    """
+
+    __tablename__ = "memory_provider_events"
+    __table_args__ = (Index("ix_memory_provider_events_workspace_created_at", "workspace_id", "created_at"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("workspace.id", ondelete="CASCADE"))
+    arm: Mapped[str] = mapped_column(String(16))
+    provider: Mapped[str] = mapped_column(String(PROVIDER_ID_MAX_LENGTH))
+    operation: Mapped[str] = mapped_column(String(16))
+    outcome: Mapped[str] = mapped_column(String(16))
+    results: Mapped[int | None] = mapped_column()
+    write_state: Mapped[str | None] = mapped_column(String(16))
+    latency_ms: Mapped[int] = mapped_column()
+    created_at: Mapped[datetime] = mapped_column(
+        UtcDateTime(), default=lambda: datetime.now(UTC), server_default=func.now()
+    )
+
+
 class MemoryOrganizationSettings(Base):
     """An organization's memory switch. No row is the default: memory off in every workspace of it.
 
@@ -417,6 +444,14 @@ class MemoryWorkspaceSettings(Base):
             name="check_memory_settings_rerank_skip",
         ),
         CheckConstraint("experiment_holdout_percent BETWEEN 0 AND 50", name="check_memory_settings_experiment_holdout"),
+        CheckConstraint(
+            "(experiment_challenger_provider IS NULL) = (experiment_baseline_provider IS NULL)",
+            name="check_memory_settings_experiment_providers",
+        ),
+        CheckConstraint(
+            "experiment_challenger_provider IS NULL OR experiment_challenger_provider <> experiment_baseline_provider",
+            name="check_memory_settings_experiment_providers_differ",
+        ),
         CheckConstraint("tombstone_days BETWEEN 1 AND 3650", name="check_memory_settings_tombstone_days"),
         CheckConstraint(_one_of("provider_mode", MEMORY_PROVIDER_MODES), name="check_memory_settings_provider_mode"),
         CheckConstraint(_PROVIDER_MATCHES_MODE, name="check_memory_settings_provider"),
@@ -457,6 +492,10 @@ class MemoryWorkspaceSettings(Base):
     # Both are kept once it stops, so its results still read until another begins.
     experiment_started_at: Mapped[datetime | None] = mapped_column(UtcDateTime())
     experiment_ended_at: Mapped[datetime | None] = mapped_column(UtcDateTime())
+    # A provider comparison names the provider arm A was served by when it began and the one arm B is served by,
+    # both opaque ids the resolver understands. Null for a memory-vs-none experiment, whose holdout is then above 0.
+    experiment_baseline_provider: Mapped[str | None] = mapped_column(String(PROVIDER_ID_MAX_LENGTH))
+    experiment_challenger_provider: Mapped[str | None] = mapped_column(String(PROVIDER_ID_MAX_LENGTH))
     # Days a forgotten entry's tombstone keeps the same fact from coming back unreviewed.
     tombstone_days: Mapped[int] = mapped_column(default=90, server_default="90")
     # The workspace's own provider, chosen where its organization lets it; ``inherit`` is the organization's.

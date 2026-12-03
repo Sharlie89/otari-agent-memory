@@ -9373,14 +9373,26 @@ export interface paths {
         };
         /**
          * Get Memory Experiment
-         * @description What memory saves this workspace: its sessions served without memory against those served with it.
+         * @description What memory saves this workspace, or which memory provider serves it best, as sessions dealt into arms.
          *
-         *     The running savings experiment, or the last one once stopped. The same managers as the switches.
+         *     The running experiment, or the last one once stopped. The same managers as the switches.
          */
         get: operations["memory-get_memory_experiment"];
-        put?: never;
+        /**
+         * Start Memory Experiment
+         * @description Start an experiment, dealing the workspace's sessions afresh.
+         *
+         *     With no ``challenger_provider`` it serves ``holdout_percent`` of sessions without memory. With one it serves
+         *     half of the other sessions from that provider and half from the workspace's own, and ``holdout_percent`` may be
+         *     0. The same experiment started again keeps running. The same managers as the switches.
+         */
+        put: operations["memory-start_memory_experiment"];
         post?: never;
-        delete?: never;
+        /**
+         * Stop Memory Experiment
+         * @description Stop the running experiment, keeping its results until another starts. None running changes nothing.
+         */
+        delete: operations["memory-stop_memory_experiment"];
         options?: never;
         head?: never;
         patch?: never;
@@ -10886,6 +10898,42 @@ export interface components {
              * @constant
              */
             token_type: "Bearer";
+        };
+        /**
+         * ArmActivityPublic
+         * @description What an arm's memory provider did, from the calls recorded for sessions in the arm.
+         */
+        ArmActivityPublic: {
+            /** @description Writes agents offered. */
+            add: components["schemas"]["OperationActivityPublic"];
+            /**
+             * Arm
+             * @enum {string}
+             */
+            arm: "memory" | "challenger";
+            /**
+             * Fallbacks
+             * @description Calls that failed or ran out of time, each answered without memory.
+             */
+            fallbacks: number;
+            /** Provider */
+            provider: string | null;
+            /** @description Automatic recall. */
+            recall: components["schemas"]["OperationActivityPublic"];
+            /** @description Searches agents ran with memory's tool. */
+            search: components["schemas"]["OperationActivityPublic"];
+            /** Writes Accepted */
+            writes_accepted: number;
+            /**
+             * Writes Held
+             * @description Writes held for an admin.
+             */
+            writes_held: number;
+            /**
+             * Writes Pending
+             * @description Writes waiting to be decided, as Otari's own consolidator takes them.
+             */
+            writes_pending: number;
         };
         /**
          * ArmSummaryPublic
@@ -17643,6 +17691,11 @@ export interface components {
         MemoryCallsPublic: {
             /** Calls */
             calls: number;
+            /**
+             * Cost
+             * @description USD; null where a model has no price.
+             */
+            cost: number | null;
             /** Input Tokens */
             input_tokens: number;
             /** Output Tokens */
@@ -17656,20 +17709,69 @@ export interface components {
         MemoryCapability: "member_scope" | "feedback" | "history" | "search_filters" | "review" | "tombstones" | "consolidation";
         /**
          * MemoryExperimentPublic
-         * @description What memory saves a workspace: sessions served without it against sessions served with it.
+         * @description What memory saves a workspace, or which provider serves it best: sessions dealt into arms and compared.
          *
-         *     Counts only requests that name their session, made through the gateway while the experiment ran.
+         *     Counts only requests that name their session, made through the gateway while the experiment ran. In a
+         *     provider comparison, ``memory`` is arm A (the workspace's own provider), ``challenger`` is arm B and
+         *     ``control`` is the optional holdout without memory.
          */
         MemoryExperimentPublic: {
+            /**
+             * Activity
+             * @description What each arm's memory provider did, side by side.
+             */
+            activity: components["schemas"]["ArmActivityPublic"][];
+            /**
+             * Available Providers
+             * @description Providers a comparison may be started against, as the workspace could choose them; empty where none is offered.
+             */
+            available_providers: components["schemas"]["ProviderChoicePublic"][];
+            /**
+             * Baseline Provider
+             * @description Arm A's provider in a provider comparison.
+             */
+            baseline_provider: string | null;
+            /** @description Arm B; null outside a provider comparison. */
+            challenger: components["schemas"]["ArmSummaryPublic"] | null;
+            /**
+             * Challenger Provider
+             * @description Arm B's provider in a provider comparison.
+             */
+            challenger_provider: string | null;
+            /**
+             * Comparison Blocked
+             * @description Why no provider is offered: workspaces_may_not_choose, the organization does not let workspaces choose a memory provider; no_other_provider, none other is connected or allowed; unavailable, the providers could not be read. Null where one is offered.
+             */
+            comparison_blocked: ("workspaces_may_not_choose" | "no_other_provider" | "unavailable") | null;
+            /**
+             * Comparison Blocked Message
+             * @description The reason in words, for a person to read.
+             */
+            comparison_blocked_message: string | null;
             control: components["schemas"]["ArmSummaryPublic"];
-            /** @description USD per session; null without enough sessions or prices. */
+            /** @description USD per session, memory less control, net of memory's own model calls where they are priced; null without enough sessions or prices. */
             cost: components["schemas"]["DifferencePublic"] | null;
+            /**
+             * Cost Includes Memory Calls
+             * @description Whether the cost differences include memory's own model calls; false where one has no price.
+             */
+            cost_includes_memory_calls: boolean;
+            /** @description The provider the workspace is served by now. */
+            current_provider: components["schemas"]["ProviderChoicePublic"];
             /** Ended At */
             ended_at: string | null;
             /** Holdout Percent */
             holdout_percent: number;
             memory: components["schemas"]["ArmSummaryPublic"];
-            /** Memory Call Tokens Per Session */
+            /**
+             * Memory Call Cost Per Session
+             * @description Their USD cost; null where a model has no price.
+             */
+            memory_call_cost_per_session: number | null;
+            /**
+             * Memory Call Tokens Per Session
+             * @description Memory's own model tokens charged to each session of an arm Otari's memory serves.
+             */
             memory_call_tokens_per_session: number;
             /**
              * Memory Calls
@@ -17683,6 +17785,15 @@ export interface components {
              * @description Sessions each arm needs before the differences are estimated.
              */
             min_sessions: number;
+            /**
+             * Mode
+             * @description Null before any experiment.
+             */
+            mode: ("memory_vs_none" | "provider_comparison") | null;
+            /** @description USD per session, the challenger less arm A. */
+            provider_cost: components["schemas"]["DifferencePublic"] | null;
+            /** @description Tokens per session, the challenger less arm A, net of memory's own model calls. */
+            provider_tokens: components["schemas"]["DifferencePublic"] | null;
             /**
              * Recalls
              * @description Turns automatic recall searched for.
@@ -17700,13 +17811,30 @@ export interface components {
             searches: number;
             /** Started At */
             started_at: string | null;
-            /** @description Tokens per session, net of memory's own model calls; null until each arm has min_sessions. */
+            /** @description Tokens per session, memory less control, net of memory's own model calls; null until each arm has min_sessions or without a holdout. */
             tokens: components["schemas"]["DifferencePublic"] | null;
             /**
              * Workspace Id
              * Format: uuid
              */
             workspace_id: string;
+        };
+        /**
+         * MemoryExperimentStart
+         * @description What an experiment is started as.
+         */
+        MemoryExperimentStart: {
+            /**
+             * Challenger Provider
+             * @description Makes it a provider comparison: the id of the memory provider that serves arm B, one of the experiment's available_providers (a provider id, or otari for Otari's own memory). Arm A is the provider the workspace is served by now.
+             */
+            challenger_provider?: string | null;
+            /**
+             * Holdout Percent
+             * @description The share of sessions served without memory. At least 1 for memory against none; 0 to 50 beside a provider comparison.
+             * @default 0
+             */
+            holdout_percent: number;
         };
         /**
          * MemoryProviderCreate
@@ -18808,6 +18936,27 @@ export interface components {
             object: "file";
             /** Purpose */
             purpose: string;
+        };
+        /**
+         * OperationActivityPublic
+         * @description One operation's calls to an arm's memory provider.
+         */
+        OperationActivityPublic: {
+            /** Calls */
+            calls: number;
+            /** Errors */
+            errors: number;
+            /** Max Latency Ms */
+            max_latency_ms: number | null;
+            /** Mean Latency Ms */
+            mean_latency_ms: number | null;
+            /** Timeouts */
+            timeouts: number;
+            /**
+             * With Results
+             * @description Calls that returned at least one item.
+             */
+            with_results: number;
         };
         /**
          * OrgProviderAvailableModelsPublic
@@ -21286,6 +21435,16 @@ export interface components {
             streaming: boolean;
             /** Vision */
             vision: boolean;
+        };
+        /**
+         * ProviderChoicePublic
+         * @description A memory provider an experiment may name.
+         */
+        ProviderChoicePublic: {
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
         };
         /**
          * ProviderEndpointCreateRequest
@@ -26474,6 +26633,16 @@ export interface components {
             entries: {
                 [key: string]: number;
             };
+            /**
+             * Experiment Baseline Provider
+             * @description The memory provider arm A of the last provider comparison was served by; null for any other.
+             */
+            experiment_baseline_provider: string | null;
+            /**
+             * Experiment Challenger Provider
+             * @description The provider arm B of the last provider comparison was served by; null for any other.
+             */
+            experiment_challenger_provider: string | null;
             /**
              * Experiment Ended At
              * @description When it stopped; null while it runs.
@@ -43034,6 +43203,72 @@ export interface operations {
         };
     };
     "memory-get_memory_experiment": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryExperimentPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "memory-start_memory_experiment": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MemoryExperimentStart"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryExperimentPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "memory-stop_memory_experiment": {
         parameters: {
             query?: never;
             header?: never;

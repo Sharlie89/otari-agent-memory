@@ -44,6 +44,8 @@ function memory(overrides: Partial<WorkspaceMemory> = {}): WorkspaceMemory {
     experiment_holdout_percent: 0,
     experiment_started_at: null,
     experiment_ended_at: null,
+    experiment_baseline_provider: null,
+    experiment_challenger_provider: null,
     entries: { active: 3, quarantined: 1 },
     proposals_waiting: 2,
     proposals_held: 1,
