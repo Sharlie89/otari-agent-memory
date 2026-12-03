@@ -13,6 +13,12 @@ from gateway.exceptions import (
 SEALING_UNAVAILABLE = "Memory can't store anything right now. Try again later."
 MODEL_UNAVAILABLE = "Memory can't search or store right now. Try again later."
 RANKING_UNAVAILABLE = "Memory can't search right now. Try again later."
+BACKEND_UNAVAILABLE = "Memory can't answer right now. Try again later."
+NOT_SUPPORTED = "This workspace's memory does not support {capability}."
+REVIEW_UNAVAILABLE = (
+    "This workspace reviews shared memory, and the memory it uses cannot hold a proposal for review. "
+    "Propose it to the member scope instead."
+)
 MEMORY_OFF = (
     "Memory is off for this workspace. Its organization's owners or admins, and then the workspace's, can turn it on."
 )
@@ -65,6 +71,32 @@ class MemoryRankingUnavailableError(TenancyError):
 
     def __init__(self) -> None:
         super().__init__(RANKING_UNAVAILABLE)
+
+
+class MemoryUnavailableError(TenancyError):
+    """The workspace's memory backend did not answer, or refused in words Otari does not pass on."""
+
+    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+
+    def __init__(self) -> None:
+        super().__init__(BACKEND_UNAVAILABLE)
+
+
+class MemoryNotSupportedError(TenancyValidationError):
+    """The call needs something the workspace's memory backend does not do, such as search filters."""
+
+    status_code = status.HTTP_422_UNPROCESSABLE_CONTENT
+
+    def __init__(self, capability: str) -> None:
+        super().__init__(NOT_SUPPORTED.format(capability=capability.replace("_", " ")))
+        self.capability = capability
+
+
+class MemoryReviewUnavailableError(TenancyForbiddenError):
+    """A shared proposal the workspace reviews, to a backend that cannot hold it, and Otari holds none itself yet."""
+
+    def __init__(self) -> None:
+        super().__init__(REVIEW_UNAVAILABLE)
 
 
 class MemoryOffError(TenancyForbiddenError):

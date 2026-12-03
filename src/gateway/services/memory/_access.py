@@ -1,0 +1,231 @@
+"""Otari's side of every memory call, whichever backend keeps the memory.
+
+Who is asking comes from the caller's API key, and what the workspace allows from
+its switches, both read here before a call reaches a backend. A write is checked
+here too: the caller may write, it is short enough, and it carries no credential
+or personal data. Then the call goes to the backend :class:`MemoryBackendResolver`
+answers for the workspace, through :class:`MemoryBackend` alone.
+
+What stays with Otari's own memory, behind the port: the review policy, the
+organization's guardrails and the consolidator, which its backend runs on every
+proposal before it is kept; the read records the savings experiment counts; and
+the metering of its own model calls.
+"""
+
+from collections.abc import Awaitable, Callable, Collection
+from datetime import UTC, datetime
+
+from gateway.exceptions import TenancyError
+from gateway.exceptions.memory_exceptions import (
+    MemoryEntryNotFoundError,
+    MemoryNotSupportedError,
+    MemoryReviewUnavailableError,
+    MemoryUnavailableError,
+    WorkspaceScopeOffError,
+)
+from gateway.log_config import logger
+from gateway.models.memory import MemoryKind, MemoryScope
+from gateway.ports.memory_backend_port import (
+    FeedbackReceipt,
+    MemoryBackend,
+    MemoryBackendError,
+    MemoryCapability,
+    MemoryCapabilityError,
+    MemoryContext,
+    MemoryFlagReason,
+    MemoryItem,
+    MemoryItemNotFoundError,
+    MemoryItemWithHistory,
+    MemoryWrite,
+    SearchFilters,
+    WriteReceipt,
+)
+from gateway.ports.memory_backend_resolver_port import MemoryBackendResolver
+from gateway.services.memory._service import MemoryCaller, MemoryInForce, MemoryOffer, MemoryService, require_write
+
+
+class MemoryRefusal(MemoryBackendError):
+    """Otari's own memory refused or failed, in words written for the agent: ``refusal`` carries them.
+
+    Its backend raises this for what the port has no error of its own for, so the agent reads the same answer
+    whichever way it reached memory. Another backend's failure says only that memory is unavailable.
+    """
+
+    def __init__(self, refusal: TenancyError) -> None:
+        super().__init__(refusal.message)
+        self.refusal = refusal
+
+
+class MemoryAccess:
+    """Runs one caller's memory calls on the workspace's backend, after everything Otari decides itself.
+
+    ``service`` reads the workspace's switches and checks what is written; ``backends`` answers which backend
+    keeps the workspace's memory.
+    """
+
+    def __init__(
+        self,
+        service: MemoryService,
+        backends: MemoryBackendResolver,
+        *,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        self._service = service
+        self._backends = backends
+        self._now = now
+
+    async def offer(self, caller: MemoryCaller, session_label: str | None = None) -> MemoryOffer:
+        """What memory the caller's request gets, by its workspace's switches and its session's experiment arm."""
+        return await self._service.offer(caller, session_label)
+
+    async def recall(self, caller: MemoryCaller, turn: str, context: str | None = None) -> list[MemoryItem]:
+        """What the caller's workspace holds on a request's newest turn, best first, at most its recall limit.
+
+        ``context`` is the user's turns before it, as one text.
+
+        Raises:
+            TenancyError: memory is off, or the backend could not answer.
+        """
+        in_force = await self._service.in_force(caller.workspace_id)
+        ctx, backend = await self._open(caller, in_force)
+        earlier = (context,) if context else ()
+        return await _answered(backend.recall(ctx, turn, earlier, limit=in_force.recall_max_entries))
+
+    async def search(
+        self,
+        caller: MemoryCaller,
+        query: str,
+        *,
+        limit: int,
+        kinds: Collection[MemoryKind] | None = None,
+        since: datetime | None = None,
+        until: datetime | None = None,
+    ) -> list[MemoryItem]:
+        """The items the caller may recall that best match ``query``, narrowed by kind and when recorded.
+
+        Raises:
+            TenancyError: memory is off, the backend cannot filter, or it could not answer.
+        """
+        in_force = await self._service.in_force(caller.workspace_id)
+        ctx, backend = await self._open(caller, in_force)
+        filters = None
+        if kinds is not None or since is not None or until is not None:
+            _require(backend, MemoryCapability.SEARCH_FILTERS)
+            filters = SearchFilters(frozenset(kinds) if kinds is not None else None, since, until)
+        return await _answered(backend.search(ctx, query, limit=limit, filters=filters))
+
+    async def get(self, caller: MemoryCaller, item_id: str) -> MemoryItemWithHistory:
+        """One item the caller may recall, with the versions it replaced where the backend keeps them.
+
+        Raises:
+            TenancyError: memory is off, no such item, or the backend could not answer.
+        """
+        in_force = await self._service.in_force(caller.workspace_id)
+        ctx, backend = await self._open(caller, in_force)
+        return await _answered(backend.get(ctx, item_id))
+
+    async def add(
+        self, caller: MemoryCaller, *, text: str, kind: MemoryKind, scope: MemoryScope, external: bool
+    ) -> WriteReceipt:
+        """Offer the workspace's backend one item, checked and screened first.
+
+        Raises:
+            TenancyError: the caller may not write, the text is refused, the scope is off or not kept, or the
+                backend could not answer.
+        """
+        text = self._service.admit_write(caller, text)
+        in_force = await self._service.in_force(caller.workspace_id)
+        if scope == "workspace" and not in_force.workspace_scope:
+            raise WorkspaceScopeOffError
+        ctx, backend = await self._open(caller, in_force)
+        if scope == "member":
+            _require(backend, MemoryCapability.MEMBER_SCOPE)
+        if _held_by_otari(backend, in_force, scope):
+            # Where Otari holds a shared write for an admin itself, once it keeps a queue for a backend that
+            # cannot. Until then such a write is refused rather than kept unreviewed.
+            raise MemoryReviewUnavailableError
+        write = MemoryWrite(text=text, kind=kind, scope=scope, external=external, observed_at=self._now())
+        return await _answered(backend.add(ctx, write))
+
+    async def confirm(self, caller: MemoryCaller, item_id: str) -> FeedbackReceipt | None:
+        """Say an item held up in use.
+
+        Raises:
+            TenancyError: the caller may not write, memory is off, no such item, or the backend refused.
+        """
+        require_write(caller)
+        in_force = await self._service.in_force(caller.workspace_id)
+        ctx, backend = await self._open(caller, in_force)
+        _require(backend, MemoryCapability.FEEDBACK)
+        return await _answered(backend.confirm(ctx, item_id))
+
+    async def flag(self, caller: MemoryCaller, item_id: str, reason: MemoryFlagReason) -> FeedbackReceipt | None:
+        """Say an item is wrong, stale, a duplicate or unsafe.
+
+        Raises:
+            TenancyError: the caller may not write, memory is off, no such item, or the backend refused.
+        """
+        require_write(caller)
+        in_force = await self._service.in_force(caller.workspace_id)
+        ctx, backend = await self._open(caller, in_force)
+        _require(backend, MemoryCapability.FEEDBACK)
+        return await _answered(backend.flag(ctx, item_id, reason))
+
+    async def forget(self, caller: MemoryCaller, item_id: str) -> int:
+        """Delete an item and every version it replaced; how many versions went.
+
+        Raises:
+            TenancyError: the caller may not write, memory is off, no such item, or the backend refused.
+        """
+        require_write(caller)
+        in_force = await self._service.in_force(caller.workspace_id)
+        ctx, backend = await self._open(caller, in_force)
+        return await _answered(backend.forget(ctx, item_id))
+
+    async def _open(self, caller: MemoryCaller, in_force: MemoryInForce) -> tuple[MemoryContext, MemoryBackend]:
+        """The call's context, as Otari authorized it, and the backend the workspace's memory is kept in."""
+        ctx = MemoryContext(
+            organization_id=in_force.organization_id,
+            workspace_id=caller.workspace_id,
+            member_id=caller.member_id,
+            api_key_id=caller.api_key_id,
+            session_id=caller.session_id,
+            model=caller.model,
+            can_write=caller.can_write and caller.key_may_write,
+            manages_workspace=caller.is_manager,
+            shares=in_force.workspace_scope,
+        )
+        return ctx, await _answered(self._backends.backend_for(ctx))
+
+
+async def _answered[T](call: Awaitable[T]) -> T:
+    """``call``'s answer, with a backend's failure turned into the refusal an agent reads."""
+    try:
+        return await call
+    except MemoryBackendError as exc:
+        raise _refusal(exc) from exc
+
+
+def _refusal(exc: MemoryBackendError) -> TenancyError:
+    if isinstance(exc, MemoryRefusal):
+        return exc.refusal
+    if isinstance(exc, MemoryItemNotFoundError):
+        return MemoryEntryNotFoundError()
+    if isinstance(exc, MemoryCapabilityError):
+        return MemoryNotSupportedError(exc.capability.value)
+    logger.warning("The memory backend could not answer: %s", type(exc).__name__)
+    return MemoryUnavailableError()
+
+
+def _require(backend: MemoryBackend, capability: MemoryCapability) -> None:
+    if capability not in backend.capabilities:
+        raise MemoryNotSupportedError(capability.value)
+
+
+def _held_by_otari(backend: MemoryBackend, in_force: MemoryInForce, scope: MemoryScope) -> bool:
+    """Whether Otari, rather than the backend, must hold this write for an admin before it is kept.
+
+    A shared write the workspace reviews, to a backend that cannot hold one. Otari's own memory holds it.
+    """
+    reviewed = scope == "workspace" and in_force.write_policy == "review"
+    return reviewed and MemoryCapability.REVIEW not in backend.capabilities

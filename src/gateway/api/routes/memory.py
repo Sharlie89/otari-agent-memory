@@ -8,7 +8,8 @@ refused, as the transport allows.
 
 The caller's workspace and member come from its API key (``get_memory_caller``),
 never from a tool argument, and every result is returned as data with its
-provenance and trust level, for the agent to weigh rather than obey.
+provenance and trust level, for the agent to weigh rather than obey. A tool call
+runs on the backend that keeps the workspace's memory (``get_memory_access``).
 """
 
 import dataclasses
@@ -22,6 +23,7 @@ from fastapi.responses import JSONResponse
 
 from gateway.api.deps import (
     CurrentIdentity,
+    MemoryAccessDep,
     MemoryCallerDep,
     MemoryServiceDep,
     build_hosted_provider_service,
@@ -61,9 +63,9 @@ from gateway.services.memory import (
     ArmSummary,
     Difference,
     HeldProposal,
+    MemoryAccess,
     MemoryCaller,
     MemoryConsolidator,
-    MemoryService,
     MemoryTools,
     SwitchChange,
     ToolOutcome,
@@ -99,11 +101,11 @@ def _tool_result(outcome: ToolOutcome) -> dict[str, Any]:
     return {"content": [{"type": "text", "text": outcome.text}], "structuredContent": outcome.data, "isError": False}
 
 
-async def _call_tool(service: MemoryService, caller: MemoryCaller, params: object) -> dict[str, Any] | None:
+async def _call_tool(access: MemoryAccess, caller: MemoryCaller, params: object) -> dict[str, Any] | None:
     """The tool's result, or None when the call names no tool this server has."""
     if not isinstance(params, dict) or not isinstance(params.get("name"), str):
         return None
-    outcome = await MemoryTools(service).call(caller, params["name"], params.get("arguments"))
+    outcome = await MemoryTools(access).call(caller, params["name"], params.get("arguments"))
     return _tool_result(outcome) if outcome is not None else None
 
 
@@ -118,7 +120,7 @@ async def _call_tool(service: MemoryService, caller: MemoryCaller, params: objec
     # Searching and reading take memory:read; the tools that change memory take memory:write as well.
     openapi_extra=key_scope(KeyScope.MEMORY_READ),
 )
-async def memory_mcp(request: Request, service: MemoryServiceDep, caller: MemoryCallerDep) -> Response:
+async def memory_mcp(request: Request, access: MemoryAccessDep, caller: MemoryCallerDep) -> Response:
     """Answer one MCP JSON-RPC message: initialize, ping, tools/list or tools/call."""
     if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
         return Response(status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE)
@@ -150,7 +152,7 @@ async def memory_mcp(request: Request, service: MemoryServiceDep, caller: Memory
     if method == "tools/list":
         return _rpc_result(message_id, {"tools": MemoryTools.mcp_definitions()})
     if method == "tools/call":
-        result = await _call_tool(service, caller, params)
+        result = await _call_tool(access, caller, params)
         if result is None:
             return _rpc_error(message_id, _INVALID_PARAMS, "Unknown tool.")
         return _rpc_result(message_id, result)

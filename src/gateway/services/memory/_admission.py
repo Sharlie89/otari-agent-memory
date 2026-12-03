@@ -9,11 +9,18 @@ from typing import Any, ClassVar, Protocol
 from gateway.core.database import DATABASE_ERRORS, describe_database_error
 from gateway.core.unit_of_work import UnitOfWork, create_unit_of_work
 from gateway.exceptions import TenancyError
-from gateway.exceptions.memory_exceptions import MEMORY_OFF, NO_READ_SCOPE, NOT_A_MEMBER, MemoryToolsRefusedError
+from gateway.exceptions.memory_exceptions import (
+    MEMORY_OFF,
+    NO_READ_SCOPE,
+    NOT_A_MEMBER,
+    MemoryToolsRefusedError,
+    MemoryUnavailableError,
+)
 from gateway.log_config import logger
 from gateway.models.api_keys import APIKey
+from gateway.services.memory._access import MemoryAccess
 from gateway.services.memory._experiment import ExperimentArm
-from gateway.services.memory._service import MemoryCaller, MemoryService
+from gateway.services.memory._service import MemoryCaller
 from gateway.services.memory._tool_backend import MemoryToolBackend
 from gateway.services.memory._tools import MemoryTools, ToolOutcome
 from gateway.types.key_scope import KeyScope
@@ -48,14 +55,15 @@ class MemoryToolAdmission:
     gets them unasked where its workspace offers memory to every request, unless it sends ``Otari-Memory: off``.
     Asking where memory cannot be had is refused; not asking never is.
 
-    ``build_service`` builds the memory service on a Unit of Work, and ``caller_for`` resolves a key's caller.
+    ``build_access`` builds Otari's side of memory on a Unit of Work, over the backend the workspace's memory is
+    kept in, and ``caller_for`` resolves a key's caller.
     """
 
     # Longest automatic recall may hold a request up, embedding included.
     RECALL_BUDGET_S: ClassVar[float] = 3.0
 
-    def __init__(self, build_service: Callable[[UnitOfWork], MemoryService], caller_for: CallerLookup) -> None:
-        self._build_service = build_service
+    def __init__(self, build_access: Callable[[UnitOfWork], MemoryAccess], caller_for: CallerLookup) -> None:
+        self._build_access = build_access
         self._caller_for = caller_for
 
     async def admit(
@@ -88,7 +96,7 @@ class MemoryToolAdmission:
                 raise MemoryToolsRefusedError(NO_READ_SCOPE)
             return None
         async with create_unit_of_work() as uow:
-            offer = await self._build_service(uow).offer(caller, session_label)
+            offer = await self._build_access(uow).offer(caller, session_label)
         if not offer.on:
             if asked:
                 raise MemoryToolsRefusedError(MEMORY_OFF)
@@ -104,15 +112,17 @@ class MemoryToolAdmission:
     async def _run(self, caller: MemoryCaller, name: str, arguments: dict[str, Any]) -> ToolOutcome | None:
         # A Unit of Work per call: the request's own session is released before the provider is called.
         async with create_unit_of_work() as uow:
-            return await MemoryTools(self._build_service(uow)).call(caller, name, arguments)
+            return await MemoryTools(self._build_access(uow)).call(caller, name, arguments)
 
     async def _recall(self, caller: MemoryCaller, query: str, context: str | None) -> tuple[str | None, int]:
         # Best effort: a request is served without what memory holds rather than failed or held up for it.
         try:
             async with asyncio.timeout(self.RECALL_BUDGET_S), create_unit_of_work() as uow:
-                return await MemoryTools(self._build_service(uow)).recall_for_turn(caller, query, context)
+                return await MemoryTools(self._build_access(uow)).recall_for_turn(caller, query, context)
         except TimeoutError:
             logger.warning("Automatic recall took longer than %ss; the request goes without it", self.RECALL_BUDGET_S)
+        except MemoryUnavailableError:
+            logger.warning("Automatic recall's memory backend did not answer; the request goes without it")
         except TenancyError as exc:
             logger.info("Automatic recall found nothing to hand over: %s", exc.message)
         except DATABASE_ERRORS as exc:

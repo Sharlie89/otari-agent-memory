@@ -15,7 +15,6 @@ from gateway.models.memory import (
     MemoryKind,
     MemoryReviewReason,
     MemoryScope,
-    MemoryStatus,
     MemoryTrust,
     MemoryWritePolicy,
 )
@@ -66,8 +65,14 @@ class SearchArguments(_Arguments):
         return list(dict.fromkeys(self.kind)) if isinstance(self.kind, list) else [self.kind]
 
 
+# Ids are the backend's own and opaque; Otari passes one back as it got it.
+ITEM_ID_MAX_LENGTH = 255
+
+
 class EntryArguments(_Arguments):
-    id: uuid.UUID = Field(description="The entry's id, as a search returned it.")
+    id: str = Field(
+        min_length=1, max_length=ITEM_ID_MAX_LENGTH, description="The entry's id, exactly as a search returned it."
+    )
 
 
 class ProposeArguments(_Arguments):
@@ -95,18 +100,21 @@ class FlagArguments(EntryArguments):
 
 
 class RecalledEntry(BaseModel):
-    """One entry as a tool returns it: what it says, and where it came from."""
+    """One entry as a tool returns it: what it says, and where it came from.
 
-    id: uuid.UUID
+    ``id`` is the backend's own. A field the workspace's memory backend does not keep is null.
+    """
+
+    id: str
     text: str
     kind: MemoryKind
     scope: MemoryScope
-    trust: MemoryTrust
-    confidence: float
-    version: int
-    created_at: datetime
+    trust: str | None
+    confidence: float | None
+    version: int | None
+    created_at: datetime | None
     # The UTC date its evidence was observed, against which relative words in ``text`` read.
-    observed_on: date
+    observed_on: date | None
     relevance: float | None = None
 
 
@@ -115,20 +123,32 @@ class EntryWithVersions(BaseModel):
     versions: list[RecalledEntry]
 
 
+_PROPOSAL_NOTES: dict[str, str] = {
+    "pending": "Proposed. It becomes memory once the consolidator decides on it.",
+    "accepted": "Kept in memory.",
+    "held": "Held for an admin, who decides whether it becomes memory.",
+}
+
+
 class ProposalAccepted(BaseModel):
-    proposal_id: uuid.UUID
-    state: Literal["pending"] = "pending"
-    note: str = "Proposed. It becomes memory once the consolidator decides on it."
+    proposal_id: str | None
+    state: Literal["accepted", "pending", "held"] = "pending"
+    note: str = _PROPOSAL_NOTES["pending"]
+
+    @classmethod
+    def of(cls, state: Literal["accepted", "pending", "held"], proposal_id: str | None) -> Self:
+        """What a write's receipt says, with the note for its state."""
+        return cls(proposal_id=proposal_id, state=state, note=_PROPOSAL_NOTES[state])
 
 
 class SignalRecorded(BaseModel):
-    id: uuid.UUID
-    confidence: float
-    status: MemoryStatus
+    id: str
+    confidence: float | None
+    status: str | None
 
 
 class Forgotten(BaseModel):
-    id: uuid.UUID
+    id: str
     versions_deleted: int
 
 
