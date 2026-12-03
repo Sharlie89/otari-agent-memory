@@ -1,0 +1,6 @@
+.env
+keys.env
+*.log
+*.pid
+.last.*
+.switches.json
