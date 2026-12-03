@@ -604,6 +604,41 @@ master key opens it. Keep its port on the deployment's private network.
 - **Erasing a workspace** tells the service to drop what it holds of it. If the
   service cannot be reached, what it holds expires within ten minutes.
 
+## Connect another memory provider
+
+Otari's own memory is one of several things that can keep a workspace's memory.
+A deployment can instead connect a service run by another company, as long as it
+speaks the [memory provider protocol](memory-provider-protocol.md), or is
+[EverOS](https://github.com/EverMind-AI/EverOS), which Otari reaches through an
+adapter. Otari still decides who may remember and recall what, screens what is
+written, applies the workspace's switches and meters every call; the provider
+only keeps the memory and finds it again. Nothing about the tools or automatic
+recall changes for an agent.
+
+A connection is a provider type (`otari-protocol` or `everos`), the service's
+base URL and, where it asks for one, a bearer credential. Saving or testing a
+connection asks the service what it supports, and Otari uses only that: a
+provider that does not declare feedback is never sent a confirm or a flag, one
+that does not keep a member's own memory never receives a member-scope write,
+and the same goes for search filters. EverOS keeps members' memories and the
+workspace's apart and nothing else; its mapping and limits are in the
+[any-memory README](../any-memory/README.md#everos). A call that the provider
+cannot answer in time (five seconds by default) or answers with an error is
+treated as memory being unavailable: automatic recall goes on without it and a
+tool call says so.
+
+- **The provider stores what it is sent as plaintext.** Otari seals only the
+  memory it keeps itself, because a provider has to read a text to search it.
+  Connecting one sends it every write, every recall query and the turn that
+  triggered it, under that company's retention, residency and security terms.
+  What Otari screens out of a write (credentials, personal data) is not sent.
+- **Item ids are the provider's.** Otari passes them back unchanged and never
+  assumes their shape.
+- **Erasing a workspace** asks the provider to delete everything it holds for it,
+  and Otari asks again until it does.
+- **Building a provider.** `scripts/check_memory_provider_conformance.py
+  --base-url <url>` checks a running service against the protocol.
+
 ## Settings
 
 | Setting | Default | Purpose |

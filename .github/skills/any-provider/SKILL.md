@@ -1,9 +1,9 @@
 ---
 name: any-provider
-description: Add a web search provider to any-search or a web fetch provider to any-fetch, the two libraries under any-search/ and any-fetch/. Use when asked to add, change or re-record a provider in either library, or to check one against the procedure.
+description: Add a web search provider to any-search, a web fetch provider to any-fetch or a memory provider to any-memory, the libraries under any-search/, any-fetch/ and any-memory/. Use when asked to add, change or re-record a provider in any of them, or to check one against the procedure.
 ---
 
-# Adding a provider to any-search or any-fetch
+# Adding a provider to any-search, any-fetch or any-memory
 
 The two libraries call web search and web fetch providers over HTTP, with no vendor SDKs, and
 answer in one envelope per library. Each library's README says how a caller uses it; read it
@@ -138,6 +138,23 @@ The four cases a fixture can record:
 - List the fields the adapter checks in the module's docstring and the README's section on the
   provider.
 - `builtin` is not added here: the host registers it (`AnyFetch.register_builtin`).
+
+## Memory checklist (any-memory)
+
+any-memory calls memory providers over HTTP the same way, but the procedure above is the search and
+fetch one: it has no fixture recorder, live tests or cost metadata yet. A memory provider is a class
+with `METADATA` and the operations `_recall`, `_search`, `_get`, `_add`, `_forget`, `_confirm`, `_flag`
+and `_erase`, listed in `_registry.py`, with `tests/test_<name>.py` and the README's table of how
+Otari's model maps onto the provider's.
+
+- Declare only the capabilities the provider keeps as Otari means them; the base class refuses the rest
+  without a request.
+- Derive every partition from the `Context`, never from the text of a query or a write.
+- A write answers fast. When the provider extracts memory with a model at write time, the adapter uses
+  its non-blocking mode and returns `pending`, as `docs/memory-provider-protocol.md` asks ("SHOULD NOT
+  hold a connection open for a slow write: answer `pending` instead"); EverOS, in the learnings.
+- Add a fake of the service to `SCENARIOS` in `tests/test_conformance.py`, which behaves as the real
+  one does on a write, its slow path included, so the conformance suite can tell a blocking write.
 
 ## Learnings
 
@@ -549,3 +566,14 @@ The first provider whose key is optional: with one it calls `/v1/search`, withou
 - Fixture recipes, all keyless but the error: `normal` with `--max-results 3` and
   `snippet_max_length=180`, since snippets run to thousands of characters; `empty` with `site`
   set to a domain that does not exist; `error` with a made-up key, a 401 `invalid_api_key`.
+
+### 2026-12-02, EverOS (any-memory)
+
+The first memory provider that extracts with a model when it is written to.
+
+- A write can be slower than the timeout and still succeed. EverOS's `/memory/add` without
+  `async_mode` runs boundary detection and the extraction model inside the request, seconds with a
+  local model, so the adapter's 10-second timeout fired and `memory_propose` failed while EverOS kept
+  the fact. With `async_mode: true`, `add` and `flush` answer 202 at once and a worker extracts; the
+  receipt is `pending`, with no id. A fake that answers at once hides this, so a scenario's fake keeps
+  the slow path the real service has.

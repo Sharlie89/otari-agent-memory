@@ -1,0 +1,781 @@
+# The memory provider protocol, contract version 1: the canonical IDL.
+#
+# Like the code-execution contract beside it, this file is hand-maintained. It
+# specifies a service that Otari *calls*, so nothing in this repo serves these
+# paths and there is nothing to generate it from.
+#
+# Read it with `docs/memory-provider-protocol.md`, which carries the semantics
+# an OpenAPI document cannot express: who decides what, tenancy, idempotency,
+# how errors map and how the contract may grow.
+# `tests/unit/test_memory_provider_contract.py` keeps the two in agreement, and
+# `scripts/check_memory_provider_conformance.py` checks a running service
+# against this file.
+openapi: 3.1.0
+
+info:
+  title: Otari memory provider protocol
+  # The contract version, not a release version.
+  version: "1"
+  summary: The contract between Otari and a service that keeps agents' memory.
+  description: |
+    Otari decides who may remember and recall what: it authenticates the
+    caller, applies the workspace's policy, screens what is written, meters
+    each call and bounds how long recall may take. A provider is handed only
+    calls Otari already authorized, for the workspace and member the call's
+    `context` names, and keeps and finds the memory.
+
+    Seven operations are required of every provider; `ConfirmItem` and
+    `FlagItem` are optional and a provider declares them as the `feedback`
+    capability, marked `x-otari-optional` here.
+
+    A provider stores what it is sent as plaintext. Otari seals only the memory
+    it keeps itself.
+  license:
+    name: Apache-2.0
+    identifier: Apache-2.0
+  contact:
+    name: Otari
+    url: https://github.com/mozilla-ai/otari
+
+externalDocs:
+  description: The prose contract, normative for semantics
+  url: https://github.com/mozilla-ai/otari/blob/main/docs/memory-provider-protocol.md
+
+servers:
+  - url: "{memory_provider_url}"
+    description: |
+      A memory provider, as the workspace or organization configured it.
+    variables:
+      memory_provider_url:
+        default: http://localhost:8090
+
+# A provider MAY require a bearer credential, which is why both an
+# unauthenticated and an authenticated request are declared acceptable. The
+# credential belongs to the connection, never to a user or an agent.
+security:
+  - {}
+  - bearerAuth: []
+
+tags:
+  - name: Discovery
+  - name: Recall
+  - name: Items
+  - name: Lifecycle
+
+paths:
+  /v1/capabilities:
+    get:
+      operationId: GetCapabilities
+      tags: [Discovery]
+      summary: Say which protocol version and optional capabilities the provider supports
+      description: |
+        Otari calls this once when a connection is set up and whenever it is
+        tested. A capability the provider does not list is never used.
+      responses:
+        "200":
+          description: The provider's capabilities.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CapabilitiesResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+
+  /v1/recall:
+    post:
+      operationId: Recall
+      tags: [Recall]
+      summary: The items worth handing the model for one turn
+      description: |
+        Best first, at most `limit`; an empty list is a fine answer. Otari
+        bounds how long it waits, so a slow answer is a missing one.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RecallRequest"
+      responses:
+        "200":
+          description: The items.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ItemsResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+
+  /v1/search:
+    post:
+      operationId: Search
+      tags: [Recall]
+      summary: The items that best match a query
+      description: |
+        Best first, at most `limit`. `filters` are sent only to a provider that
+        declares `search_filters`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SearchRequest"
+      responses:
+        "200":
+          description: The items.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ItemsResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+
+  /v1/items:
+    post:
+      operationId: AddItem
+      tags: [Items]
+      summary: Offer memory one item
+      description: |
+        Idempotent under `Idempotency-Key`: the same key and body is answered
+        with the first answer and stores nothing twice.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AddRequest"
+      responses:
+        "200":
+          description: What became of the write.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AddResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+
+  /v1/items/get:
+    post:
+      operationId: GetItem
+      tags: [Items]
+      summary: One item the member may see, with the versions it replaced
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ItemRequest"
+      responses:
+        "200":
+          description: The item.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GetItemResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+
+  /v1/items/forget:
+    post:
+      operationId: ForgetItem
+      tags: [Items]
+      summary: Delete an item and every version it replaced
+      description: |
+        Idempotent under `Idempotency-Key`. An item that was never there, or the
+        member may not see, is `404`.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ItemRequest"
+      responses:
+        "200":
+          description: How many versions went.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ForgetResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+
+  /v1/items/confirm:
+    post:
+      operationId: ConfirmItem
+      tags: [Items]
+      summary: Say an item held up in use
+      description: |
+        Optional. Required of a provider that declares `feedback`; Otari never
+        calls it on one that does not.
+      x-otari-optional: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ItemRequest"
+      responses:
+        "200":
+          description: Recorded, with what the item now stands at.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FeedbackReceipt"
+        "204":
+          description: Recorded; the provider does not say where the item stands.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "501":
+          $ref: "#/components/responses/NotSupported"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+
+  /v1/items/flag:
+    post:
+      operationId: FlagItem
+      tags: [Items]
+      summary: Say an item is wrong, stale, a duplicate or unsafe
+      description: |
+        Optional. Required of a provider that declares `feedback`; Otari never
+        calls it on one that does not.
+      x-otari-optional: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FlagRequest"
+      responses:
+        "200":
+          description: Recorded, with what the item now stands at.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FeedbackReceipt"
+        "204":
+          description: Recorded; the provider does not say where the item stands.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "501":
+          $ref: "#/components/responses/NotSupported"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+
+  /v1/erase:
+    post:
+      operationId: EraseWorkspace
+      tags: [Lifecycle]
+      summary: Delete everything the provider keeps for a workspace
+      description: |
+        Idempotent: erasing a workspace the provider holds nothing for is a
+        success. Otari keeps asking until it gets one, so a provider that cannot
+        finish at once answers `503` rather than `204`.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EraseRequest"
+      responses:
+        "204":
+          description: Everything for the workspace is gone.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: |
+        The connection's credential, which Otari sends as
+        `Authorization: Bearer <credential>` when one is configured.
+
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: |
+        A unique key for one logical call. A retry of the call carries the same
+        key. A provider that sees a key twice does the work once and answers
+        the second call as it answered the first.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 255
+
+  responses:
+    BadRequest:
+      description: The request is malformed or names something the provider cannot serve.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Unauthorized:
+      description: The credential is missing or wrong.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    NotFound:
+      description: No such item that the context's member may see.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    RateLimited:
+      description: Too many calls. The provider MAY send `Retry-After`.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    NotSupported:
+      description: The call needs a capability the provider did not declare.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Unavailable:
+      description: The provider cannot answer now. The call is safe to repeat.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+  schemas:
+    # Every object schema accepts fields it does not know, so the contract can
+    # grow by adding fields without breaking a provider or a client on the
+    # older version.
+    Capability:
+      type: string
+      description: |
+        What a provider can do beyond the required operations. A name this
+        version does not define is ignored by a client that does not know it.
+      examples: [member_scope]
+
+    CapabilitiesResponse:
+      type: object
+      additionalProperties: true
+      required: [protocol_version, name, capabilities]
+      properties:
+        protocol_version:
+          type: string
+          description: The contract version the provider implements, `1` for this one.
+          examples: ["1"]
+        name:
+          type: string
+          description: The provider's name, as Otari's usage rows and logs show it.
+        capabilities:
+          type: array
+          items:
+            $ref: "#/components/schemas/Capability"
+          description: |
+            Any of `member_scope`, `feedback`, `history`, `search_filters`,
+            `review`, `tombstones`, `consolidation`.
+      examples:
+        - protocol_version: "1"
+          name: acme-memory
+          capabilities: [member_scope, search_filters]
+
+    Context:
+      type: object
+      additionalProperties: true
+      required: [workspace_id]
+      description: |
+        Who a call is for, already authorized by Otari. A provider derives every
+        partition from it and never from the text of a query or a write.
+      properties:
+        organization_id:
+          type: [string, "null"]
+        workspace_id:
+          type: string
+          description: The tenant boundary. Nothing of one workspace is ever visible to another.
+        member_id:
+          type: [string, "null"]
+          description: The member the call runs as. Null for a call about the whole workspace.
+        manages_workspace:
+          type: boolean
+          default: false
+          description: |
+            Whether the member manages the workspace. A provider that records who
+            wrote a workspace item SHOULD let only the writer and a member with
+            this flag forget it, and answer anyone else as if there were no such item.
+        session_id:
+          type: [string, "null"]
+          description: The trace id of the request's session, where it names one.
+        model:
+          type: [string, "null"]
+          description: The model the request runs on, where Otari knows it, as provenance of a write.
+        shares:
+          type: boolean
+          default: true
+          description: |
+            Whether the workspace scope is on. When false, a provider serves and
+            keeps the member's own items only.
+        settings:
+          type: object
+          additionalProperties: true
+          description: The provider's own settings as the workspace chose them.
+
+    ItemKind:
+      type: string
+      enum: [fact, decision, procedure]
+
+    ItemScope:
+      type: string
+      enum: [workspace, member]
+
+    Item:
+      type: object
+      additionalProperties: true
+      required: [id, text]
+      properties:
+        id:
+          type: string
+          description: An opaque id the provider chose. Otari passes it back as it got it and never builds or parses one.
+        text:
+          type: string
+        kind:
+          $ref: "#/components/schemas/ItemKind"
+        scope:
+          $ref: "#/components/schemas/ItemScope"
+        observed_on:
+          type: [string, "null"]
+          format: date
+          description: The UTC date the item's evidence was observed, against which relative wording is read.
+        confidence:
+          type: [number, "null"]
+        relevance:
+          type: [number, "null"]
+          minimum: 0
+          maximum: 1
+          description: How the item ranked for this query, relative to the others returned.
+        trust:
+          type: [string, "null"]
+        version:
+          type: [integer, "null"]
+        recorded_at:
+          type: [string, "null"]
+          format: date-time
+          description: When this version was recorded, which the `since` and `until` filters of `Search` read.
+      examples:
+        - id: mem_8c2f
+          text: Deploys to production go through the staging smoke test first.
+          kind: procedure
+          scope: workspace
+          observed_on: "2026-11-02"
+          recorded_at: "2026-11-02T14:05:00Z"
+          relevance: 0.82
+
+    RecallRequest:
+      type: object
+      additionalProperties: true
+      required: [context, turn, limit]
+      properties:
+        context:
+          $ref: "#/components/schemas/Context"
+        turn:
+          type: string
+          description: The turn recall is for.
+        previous_turns:
+          type: array
+          items:
+            type: string
+          description: The turns before it, newest first, for a provider that reads them.
+        limit:
+          type: integer
+          minimum: 1
+      examples:
+        - context:
+            workspace_id: 5b6c1c36-7d3e-4c52-9f0b-0c3f1f6a9d11
+            member_id: 0f7a8f0e-2a53-47a7-8a43-2f3a8e2f8d90
+            shares: true
+          turn: How do we ship a release?
+          previous_turns: []
+          limit: 5
+
+    SearchFilters:
+      type: object
+      additionalProperties: true
+      properties:
+        kinds:
+          type:
+            - array
+            - "null"
+          items:
+            $ref: "#/components/schemas/ItemKind"
+        since:
+          type: [string, "null"]
+          format: date-time
+        until:
+          type: [string, "null"]
+          format: date-time
+
+    SearchRequest:
+      type: object
+      additionalProperties: true
+      required: [context, query, limit]
+      properties:
+        context:
+          $ref: "#/components/schemas/Context"
+        query:
+          type: string
+        limit:
+          type: integer
+          minimum: 1
+        filters:
+          oneOf:
+            - $ref: "#/components/schemas/SearchFilters"
+            - type: "null"
+      examples:
+        - context:
+            workspace_id: 5b6c1c36-7d3e-4c52-9f0b-0c3f1f6a9d11
+            member_id: 0f7a8f0e-2a53-47a7-8a43-2f3a8e2f8d90
+          query: staging smoke test
+          limit: 5
+
+    ItemsResponse:
+      type: object
+      additionalProperties: true
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Item"
+      examples:
+        - items:
+            - id: mem_8c2f
+              text: Deploys to production go through the staging smoke test first.
+              kind: procedure
+              scope: workspace
+              relevance: 0.82
+
+    NewItem:
+      type: object
+      additionalProperties: true
+      required: [text, kind, scope, external, observed_at]
+      properties:
+        text:
+          type: string
+        kind:
+          $ref: "#/components/schemas/ItemKind"
+        scope:
+          $ref: "#/components/schemas/ItemScope"
+        external:
+          type: boolean
+          description: Whether the agent said it came from an outside source, such as a fetched page or a tool result.
+        observed_at:
+          type: string
+          format: date-time
+
+    AddRequest:
+      type: object
+      additionalProperties: true
+      required: [context, item]
+      properties:
+        context:
+          $ref: "#/components/schemas/Context"
+        item:
+          $ref: "#/components/schemas/NewItem"
+      examples:
+        - context:
+            workspace_id: 5b6c1c36-7d3e-4c52-9f0b-0c3f1f6a9d11
+            member_id: 0f7a8f0e-2a53-47a7-8a43-2f3a8e2f8d90
+            shares: true
+          item:
+            text: The release branch is cut on Thursdays.
+            kind: fact
+            scope: workspace
+            external: false
+            observed_at: "2026-11-27T09:30:00Z"
+
+    AddResponse:
+      type: object
+      additionalProperties: true
+      required: [state]
+      properties:
+        state:
+          type: string
+          enum: [accepted, pending, held]
+          description: |
+            `accepted`: kept. `pending`: waiting to be decided, for a provider
+            that consolidates asynchronously. `held`: held for an admin, for a
+            provider that declares `review`.
+        id:
+          type: [string, "null"]
+          description: The item's id, where the provider already has one.
+      examples:
+        - state: accepted
+          id: mem_91ab
+
+    ItemRequest:
+      type: object
+      additionalProperties: true
+      required: [context, item_id]
+      properties:
+        context:
+          $ref: "#/components/schemas/Context"
+        item_id:
+          type: string
+      examples:
+        - context:
+            workspace_id: 5b6c1c36-7d3e-4c52-9f0b-0c3f1f6a9d11
+            member_id: 0f7a8f0e-2a53-47a7-8a43-2f3a8e2f8d90
+          item_id: mem_8c2f
+
+    GetItemResponse:
+      type: object
+      additionalProperties: true
+      required: [item]
+      properties:
+        item:
+          $ref: "#/components/schemas/Item"
+        versions:
+          type: array
+          items:
+            $ref: "#/components/schemas/Item"
+          description: The versions the item replaced, newest first; empty for a provider without `history`.
+      examples:
+        - item:
+            id: mem_8c2f
+            text: Deploys to production go through the staging smoke test first.
+            kind: procedure
+            scope: workspace
+          versions: []
+
+    ForgetResponse:
+      type: object
+      additionalProperties: true
+      required: [deleted]
+      properties:
+        deleted:
+          type: integer
+          minimum: 1
+          description: How many versions went, the item's own included.
+      examples:
+        - deleted: 1
+
+    FeedbackReceipt:
+      type: object
+      additionalProperties: true
+      properties:
+        confidence:
+          type: [number, "null"]
+        status:
+          type: [string, "null"]
+          description: "`active` while the item is recalled, `quarantined` once feedback took it out of recall."
+      examples:
+        - confidence: 0.9
+          status: active
+
+    FlagRequest:
+      type: object
+      additionalProperties: true
+      required: [context, item_id, reason]
+      properties:
+        context:
+          $ref: "#/components/schemas/Context"
+        item_id:
+          type: string
+        reason:
+          type: string
+          enum: [wrong, stale, duplicate, unsafe]
+
+    EraseRequest:
+      type: object
+      additionalProperties: true
+      required: [workspace_id]
+      properties:
+        workspace_id:
+          type: string
+      examples:
+        - workspace_id: 5b6c1c36-7d3e-4c52-9f0b-0c3f1f6a9d11
+
+    ErrorResponse:
+      type: object
+      additionalProperties: true
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: true
+          required: [code]
+          properties:
+            code:
+              type: string
+              description: |
+                A short machine-readable code of letters, digits, `_`, `.` and
+                `-`, such as `not_found`, `invalid_request`, `unauthorized`,
+                `rate_limited`, `capability_not_supported` or `unavailable`.
+            message:
+              type: string
+              description: |
+                For a person reading a log. It MUST NOT carry the text of an
+                item or a query: Otari logs it.
+      examples:
+        - error:
+            code: not_found
+            message: No such item.
