@@ -1,0 +1,14 @@
+# The gateway's configuration for the memory providers demo. Local only, not for production.
+# Its own database (otari_providers_demo) in the agent memory demo's Postgres container, so the other demo's
+# data is left alone.
+database_url: postgresql://otari_app:otari_app@127.0.0.1:5433/otari_providers_demo
+host: 127.0.0.1
+port: 8030
+auto_migrate: true
+require_pricing: false
+
+guardrails_url: "http://127.0.0.1:8183"
+
+memory_enabled: true
+memory_embedding_model: "ollama:nomic-embed-text"
+memory_consolidation_model: "ollama:qwen2.5:7b"
