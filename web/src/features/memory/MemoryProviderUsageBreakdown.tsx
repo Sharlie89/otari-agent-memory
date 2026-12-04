@@ -49,8 +49,13 @@ export function pricedLine(counts: MemoryProviderCallCounts): string {
 
 function failed(counts: MemoryProviderCallCounts): string {
   const timeouts = counts.outcomes.timeout ?? 0
-  return timeouts > 0
-    ? `${formatCount(counts.failures)} (${formatCount(timeouts)} timed out)`
+  const overBudget = counts.outcomes.over_budget ?? 0
+  const parts = [
+    ...(timeouts > 0 ? [`${formatCount(timeouts)} timed out`] : []),
+    ...(overBudget > 0 ? [`${formatCount(overBudget)} over budget`] : []),
+  ]
+  return parts.length > 0
+    ? `${formatCount(counts.failures)} (${parts.join(", ")})`
     : formatCount(counts.failures)
 }
 

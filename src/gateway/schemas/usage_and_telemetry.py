@@ -562,15 +562,19 @@ class MemoryProviderCallCounts(BaseModel):
     calls: int
     outcomes: dict[MemoryProviderCallOutcome, int] = Field(
         description="Calls by what came of them: ok, pending or held (a write the provider kept, will decide, or "
-        "holds for review), not_found, unsupported (refused before it left), timeout, error, or cancelled (the "
-        "caller stopped waiting, as automatic recall does once its time is up)."
+        "holds for review), not_found, unsupported (refused before it left), timeout, error, cancelled (the "
+        "caller stopped waiting, as automatic recall does once its time is up), or over_budget (not made, since a "
+        "budget that pays for it was used up)."
     )
-    failures: int = Field(description="Calls that reached no answer: unsupported, timeout, error and cancelled.")
+    failures: int = Field(
+        description="Calls that reached no answer: unsupported, timeout, error, cancelled and over_budget."
+    )
     mean_latency_ms: float | None
     max_latency_ms: int | None
     cost: float | None = Field(
         description="USD of the priced calls, at the rate in force when each was made; null where none was priced. "
-        "Never estimated: a call with no rate adds nothing."
+        "Never estimated: a call with no rate adds nothing. Charged to the budgets of the key, member and workspace "
+        "that made each call, except a key's exempt from budgets."
     )
     priced_calls: int
     unpriced_calls: int = Field(description="Calls the provider answered that had no rate to price them.")

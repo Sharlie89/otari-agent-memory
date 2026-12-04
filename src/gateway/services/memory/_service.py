@@ -223,6 +223,8 @@ class MemoryCaller:
     api_key_id: str | None = None
     session_id: str | None = None
     model: str | None = None
+    # Whether the caller's key is exempt from budgets: what its calls to a memory provider cost is not charged.
+    budget_exempt: bool = False
     # The provider an experiment sends this session to instead of the workspace's own; None is the workspace's.
     # ``MemoryAccess`` serves the call from it through the same checks as any call, and the chooser holds it to
     # what the workspace could choose.

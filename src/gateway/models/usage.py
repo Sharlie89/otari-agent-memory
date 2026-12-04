@@ -18,6 +18,7 @@ from sqlalchemy import (
     event,
     false,
     func,
+    true,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -294,7 +295,8 @@ class MemoryProviderCall(Base):
     Written off the request path in batches, so a recall is never held up by its own metering. It keeps no
     content and no credential: the operation, the outcome, how many items came back, and the cost where the
     operator set the provider a rate, priced when the call was made. ``cost`` is null where there was no rate
-    or the call reached no answer the provider could bill, so a sum of it never invents a price.
+    or the call reached no answer the provider could bill, so a sum of it never invents a price. A priced row is
+    charged to its budgets in the same transaction that writes it, so the two never drift apart.
 
     The provider's name and type are kept as they were, so a row outlives the provider it names.
     """
@@ -321,9 +323,14 @@ class MemoryProviderCall(Base):
     # How many items a recall or search returned; null for every other operation.
     results: Mapped[int | None] = mapped_column()
     api_key_id: Mapped[str | None] = mapped_column(ForeignKey("api_keys.id", ondelete="SET NULL"), index=True)
+    # The member the call ran as, whose budgets its cost was charged to; null for a call about a whole workspace.
+    member_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("user.id", ondelete="SET NULL"), index=True)
     # The trace id of the session the call served, which the savings experiment deals into arms.
     session_id: Mapped[str | None] = mapped_column(String(SOURCE_MAX_LENGTH))
     cost: Mapped[Decimal | None] = mapped_column(UsdCost())
+    # Whether ``cost`` was charged to the budgets of the key, member and workspace that caused it, in the
+    # transaction that wrote the row. False for a key exempt from budgets, as on a usage row.
+    counts_toward_budget: Mapped[bool] = mapped_column(default=True, server_default=true())
     created_at: Mapped[datetime] = mapped_column(
         UtcDateTime(), default=lambda: datetime.now(UTC), server_default=func.now()
     )

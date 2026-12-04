@@ -62,7 +62,7 @@ A request is also blocked when its estimated cost no longer fits in what is left
 
 Spend limits are defined in USD. Budgets can also cap tokens and request count.
 
-Usage you import never counts toward a budget, and neither does what a memory provider Otari does not run charges for its calls (see [Agent memory](memory.md#what-calls-to-a-provider-cost)). Batch jobs are settled after the fact rather than blocked in real time; see [Import usage from outside Otari](external-usage.md) and [Budget enforcement](budget-enforcement.md#imported-usage-batches-and-video).
+Usage you import never counts toward a budget. What a memory provider Otari does not run charges for its calls does, at the rate an operator set it, in dollars and after the fact, on the budgets of the key, member and workspace that made each call; once one of them is spent the provider is not called again until it resets (see [Agent memory](memory.md#what-calls-to-a-provider-cost)). Batch jobs are settled after the fact rather than blocked in real time; see [Import usage from outside Otari](external-usage.md) and [Budget enforcement](budget-enforcement.md#imported-usage-batches-and-video).
 
 ## Refusals and `Retry-After`
 

@@ -9,6 +9,10 @@ A call is priced only where the operator set the provider a rate (:class:`Provid
 the provider answered: a call that timed out, failed, was cancelled or was refused before it left costs nothing,
 since the provider billed nothing for it as far as Otari can tell. With no rate the call is still counted and
 timed, and its cost is None, never a guess.
+
+A priced call is charged to the budgets of whoever caused it when its row is written, after the fact and with no
+hold, as a batch's results are. A call the meter says is over budget is not made: it is refused before it leaves,
+as a model request would be, and memory goes on without it.
 """
 
 import asyncio
@@ -31,6 +35,7 @@ from gateway.models.money import to_usd
 from gateway.ports.memory_backend_port import (
     FeedbackReceipt,
     MemoryBackend,
+    MemoryBackendError,
     MemoryBackendTimeoutError,
     MemoryCapability,
     MemoryCapabilityError,
@@ -142,14 +147,26 @@ class ProviderCall:
     session_id: str | None
     cost: Decimal | None
     at: datetime
+    member_id: uuid.UUID | None = None
+    """The member the call ran as, whose budgets its cost is charged to; None for a call about a whole workspace."""
+    counts_toward_budget: bool = True
+    """False for a key exempt from budgets: the cost is recorded and not charged."""
 
 
 class ProviderCallMeter(Protocol):
-    """Where calls to memory providers are kept as usage. The usage domain implements it."""
+    """Where calls to memory providers are kept as usage and charged to budgets. The usage domain implements it."""
 
     def record(self, call: ProviderCall) -> None:
-        """Queue one call to be written. Never blocks on the database and never raises."""
+        """Queue one call to be written and charged. Never blocks on the database and never raises."""
         ...
+
+    def over_budget(self, workspace_id: uuid.UUID, member_id: uuid.UUID | None, api_key_id: str | None) -> bool:
+        """Whether a priced call for this caller would go over a budget that is already used up. Never blocks."""
+        ...
+
+
+class MemoryBudgetExceededError(MemoryBackendError):
+    """A priced call was not made: a budget of the key, member or workspace that would pay for it is used up."""
 
 
 @dataclass(frozen=True)
@@ -191,14 +208,25 @@ class MeteredMemoryBackend(MemoryBackend):
         operation: MemoryProviderOperation,
         workspace_id: uuid.UUID,
         ctx: MemoryContext | None,
-        call: Awaitable[T],
+        call: Callable[[], Awaitable[T]],
         judge: Callable[[T], tuple[MemoryProviderCallOutcome, int | None]],
     ) -> T:
         started = time.monotonic()
         outcome: MemoryProviderCallOutcome = "error"
         results: int | None = None
+        member_id = ctx.member_id if ctx is not None else None
+        api_key_id = ctx.api_key_id if ctx is not None else None
+        charged = ctx is None or not ctx.budget_exempt
         try:
-            answer = await call
+            # Only a call that would be charged is held to a budget; a provider with no rate costs nothing.
+            if (
+                charged
+                and self._provider.pricing.price(operation, "ok") is not None
+                and self._meter.over_budget(workspace_id, member_id, api_key_id)
+            ):
+                outcome = "over_budget"
+                raise MemoryBudgetExceededError("a budget that pays for this memory provider is used up")
+            answer = await call()
             outcome, results = judge(answer)
             return answer
         except MemoryItemNotFoundError:
@@ -225,42 +253,54 @@ class MeteredMemoryBackend(MemoryBackend):
                     outcome=outcome,
                     latency_ms=max(0, round((time.monotonic() - started) * 1000)),
                     results=results,
-                    api_key_id=ctx.api_key_id if ctx is not None else None,
+                    api_key_id=api_key_id,
                     session_id=ctx.session_id if ctx is not None else None,
                     cost=self._provider.pricing.price(operation, outcome),
                     at=self._now(),
+                    member_id=member_id,
+                    counts_toward_budget=charged,
                 )
             )
 
     async def recall(self, ctx: MemoryContext, turn: str, context: Sequence[str], *, limit: int) -> list[MemoryItem]:
         return await self._measured(
-            "recall", ctx.workspace_id, ctx, self._backend.recall(ctx, turn, context, limit=limit), _found
+            "recall", ctx.workspace_id, ctx, lambda: self._backend.recall(ctx, turn, context, limit=limit), _found
         )
 
     async def search(
         self, ctx: MemoryContext, query: str, *, limit: int, filters: SearchFilters | None = None
     ) -> list[MemoryItem]:
         return await self._measured(
-            "search", ctx.workspace_id, ctx, self._backend.search(ctx, query, limit=limit, filters=filters), _found
+            "search",
+            ctx.workspace_id,
+            ctx,
+            lambda: self._backend.search(ctx, query, limit=limit, filters=filters),
+            _found,
         )
 
     async def get(self, ctx: MemoryContext, item_id: str) -> MemoryItemWithHistory:
-        return await self._measured("get", ctx.workspace_id, ctx, self._backend.get(ctx, item_id), _answered)
+        return await self._measured("get", ctx.workspace_id, ctx, lambda: self._backend.get(ctx, item_id), _answered)
 
     async def add(self, ctx: MemoryContext, write: MemoryWrite) -> WriteReceipt:
-        return await self._measured("add", ctx.workspace_id, ctx, self._backend.add(ctx, write), _written)
+        return await self._measured("add", ctx.workspace_id, ctx, lambda: self._backend.add(ctx, write), _written)
 
     async def forget(self, ctx: MemoryContext, item_id: str) -> int:
-        return await self._measured("forget", ctx.workspace_id, ctx, self._backend.forget(ctx, item_id), _answered)
+        return await self._measured(
+            "forget", ctx.workspace_id, ctx, lambda: self._backend.forget(ctx, item_id), _answered
+        )
 
     async def confirm(self, ctx: MemoryContext, item_id: str) -> FeedbackReceipt | None:
-        return await self._measured("confirm", ctx.workspace_id, ctx, self._backend.confirm(ctx, item_id), _answered)
+        return await self._measured(
+            "confirm", ctx.workspace_id, ctx, lambda: self._backend.confirm(ctx, item_id), _answered
+        )
 
     async def flag(self, ctx: MemoryContext, item_id: str, reason: MemoryFlagReason) -> FeedbackReceipt | None:
-        return await self._measured("flag", ctx.workspace_id, ctx, self._backend.flag(ctx, item_id, reason), _answered)
+        return await self._measured(
+            "flag", ctx.workspace_id, ctx, lambda: self._backend.flag(ctx, item_id, reason), _answered
+        )
 
     async def erase(self, workspace_id: uuid.UUID) -> None:
-        await self._measured("erase", workspace_id, None, self._backend.erase(workspace_id), _answered)
+        await self._measured("erase", workspace_id, None, lambda: self._backend.erase(workspace_id), _answered)
 
 
 def _found(items: list[MemoryItem]) -> tuple[MemoryProviderCallOutcome, int | None]:

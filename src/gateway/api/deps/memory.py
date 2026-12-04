@@ -275,6 +275,7 @@ async def memory_caller_for(
         can_write=organization_manager or workspace_role != "viewer",
         key_may_write=KeyScope.MEMORY_WRITE in api_key.scopes,
         api_key_id=api_key.id,
+        budget_exempt=api_key.exclude_from_budget,
         session_id=session_id[:255] if session_id else None,
         model=model[:255] if model else None,
     )

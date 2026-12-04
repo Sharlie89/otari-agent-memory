@@ -68,11 +68,11 @@ describe("WorkspaceMemoryProviderUsage", () => {
   it("reads this workspace's calls and shows each operation, with no cost where there is no rate", async () => {
     const recall = counts({
       calls: 12,
-      outcomes: { ok: 10, timeout: 2 },
-      failures: 2,
+      outcomes: { ok: 9, timeout: 2, over_budget: 1 },
+      failures: 3,
       mean_latency_ms: 240,
       max_latency_ms: 3000,
-      unpriced_calls: 10,
+      unpriced_calls: 9,
     })
     const urls = renderSection(
       usage({
@@ -95,7 +95,9 @@ describe("WorkspaceMemoryProviderUsage", () => {
     })
     const row = within(table).getByRole("row", { name: /Team memory/ })
     expect(within(row).getByText("Recall")).toBeInTheDocument()
-    expect(within(row).getByText("2 (2 timed out)")).toBeInTheDocument()
+    expect(
+      within(row).getByText("3 (2 timed out, 1 over budget)"),
+    ).toBeInTheDocument()
     expect(screen.getByText("No rate set")).toBeInTheDocument()
     expect(urls[0]).toContain(
       `${API_ROOT}/organizations/me/usage/memory-providers?`,

@@ -95,6 +95,8 @@ class MemoryContext:
     """Whether the workspace scope is on: off, a backend serves and keeps the member's own items only."""
     settings: Mapping[str, object] = field(default_factory=dict)
     """The backend's own settings as the workspace chose them, for what only this backend understands."""
+    budget_exempt: bool = False
+    """Whether the caller's key is exempt from budgets, so what its calls cost is recorded and not charged."""
 
 
 @dataclass(frozen=True)

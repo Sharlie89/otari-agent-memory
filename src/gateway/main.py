@@ -1392,7 +1392,7 @@ def _create_lifespan() -> Callable[[FastAPI], Any]:
         await _warn_about_legacy_tool_grants(config)
         container: Container = app.state.container
         log_writer = create_log_writer(config.log_writer_strategy, container.resolve(UsageSignalPort, None))
-        memory_provider_usage = MemoryProviderUsageWriter()
+        memory_provider_usage = MemoryProviderUsageWriter(enforce=config.budget_strategy.strip().lower() != "disabled")
         # The retention sweep below resolves this same port, so both it and
         # the request path use whatever store this build bound.
         app.state.file_store = _resolve_file_store(config, container)

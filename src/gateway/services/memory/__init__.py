@@ -37,6 +37,7 @@ from gateway.services.memory._provider_types import (
     ProviderSettingField,
 )
 from gateway.services.memory._provider_usage import (
+    MemoryBudgetExceededError,
     MeteredMemoryBackend,
     MeteredProvider,
     ProviderCall,
@@ -80,6 +81,7 @@ __all__ = [
     "MemoryProviderTypes",
     "OrganizationProviderChoice",
     "ProviderSettingField",
+    "MemoryBudgetExceededError",
     "MeteredMemoryBackend",
     "MeteredProvider",
     "ProviderCall",

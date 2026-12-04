@@ -17875,12 +17875,12 @@ export interface components {
             calls: number;
             /**
              * Cost
-             * @description USD of the priced calls, at the rate in force when each was made; null where none was priced. Never estimated: a call with no rate adds nothing.
+             * @description USD of the priced calls, at the rate in force when each was made; null where none was priced. Never estimated: a call with no rate adds nothing. Charged to the budgets of the key, member and workspace that made each call, except a key's exempt from budgets.
              */
             cost: number | null;
             /**
              * Failures
-             * @description Calls that reached no answer: unsupported, timeout, error and cancelled.
+             * @description Calls that reached no answer: unsupported, timeout, error, cancelled and over_budget.
              */
             failures: number;
             /** Max Latency Ms */
@@ -17889,7 +17889,7 @@ export interface components {
             mean_latency_ms: number | null;
             /**
              * Outcomes
-             * @description Calls by what came of them: ok, pending or held (a write the provider kept, will decide, or holds for review), not_found, unsupported (refused before it left), timeout, error, or cancelled (the caller stopped waiting, as automatic recall does once its time is up).
+             * @description Calls by what came of them: ok, pending or held (a write the provider kept, will decide, or holds for review), not_found, unsupported (refused before it left), timeout, error, cancelled (the caller stopped waiting, as automatic recall does once its time is up), or over_budget (not made, since a budget that pays for it was used up).
              */
             outcomes: {
                 [key: string]: number;
@@ -18033,12 +18033,12 @@ export interface components {
             calls: number;
             /**
              * Cost
-             * @description USD of the priced calls, at the rate in force when each was made; null where none was priced. Never estimated: a call with no rate adds nothing.
+             * @description USD of the priced calls, at the rate in force when each was made; null where none was priced. Never estimated: a call with no rate adds nothing. Charged to the budgets of the key, member and workspace that made each call, except a key's exempt from budgets.
              */
             cost: number | null;
             /**
              * Failures
-             * @description Calls that reached no answer: unsupported, timeout, error and cancelled.
+             * @description Calls that reached no answer: unsupported, timeout, error, cancelled and over_budget.
              */
             failures: number;
             /** Max Latency Ms */
@@ -18052,7 +18052,7 @@ export interface components {
             operation: "recall" | "search" | "get" | "add" | "forget" | "confirm" | "flag" | "erase";
             /**
              * Outcomes
-             * @description Calls by what came of them: ok, pending or held (a write the provider kept, will decide, or holds for review), not_found, unsupported (refused before it left), timeout, error, or cancelled (the caller stopped waiting, as automatic recall does once its time is up).
+             * @description Calls by what came of them: ok, pending or held (a write the provider kept, will decide, or holds for review), not_found, unsupported (refused before it left), timeout, error, cancelled (the caller stopped waiting, as automatic recall does once its time is up), or over_budget (not made, since a budget that pays for it was used up).
              */
             outcomes: {
                 [key: string]: number;
@@ -18328,12 +18328,12 @@ export interface components {
             calls: number;
             /**
              * Cost
-             * @description USD of the priced calls, at the rate in force when each was made; null where none was priced. Never estimated: a call with no rate adds nothing.
+             * @description USD of the priced calls, at the rate in force when each was made; null where none was priced. Never estimated: a call with no rate adds nothing. Charged to the budgets of the key, member and workspace that made each call, except a key's exempt from budgets.
              */
             cost: number | null;
             /**
              * Failures
-             * @description Calls that reached no answer: unsupported, timeout, error and cancelled.
+             * @description Calls that reached no answer: unsupported, timeout, error, cancelled and over_budget.
              */
             failures: number;
             /** Max Latency Ms */
@@ -18344,7 +18344,7 @@ export interface components {
             operations: components["schemas"]["MemoryProviderOperationUsage"][];
             /**
              * Outcomes
-             * @description Calls by what came of them: ok, pending or held (a write the provider kept, will decide, or holds for review), not_found, unsupported (refused before it left), timeout, error, or cancelled (the caller stopped waiting, as automatic recall does once its time is up).
+             * @description Calls by what came of them: ok, pending or held (a write the provider kept, will decide, or holds for review), not_found, unsupported (refused before it left), timeout, error, cancelled (the caller stopped waiting, as automatic recall does once its time is up), or over_budget (not made, since a budget that pays for it was used up).
              */
             outcomes: {
                 [key: string]: number;

@@ -65,7 +65,7 @@ MemoryReviewReason = Literal[
 # A call Otari makes to a memory provider it does not run, and what became of it, as its usage row names them.
 MemoryProviderOperation = Literal["recall", "search", "get", "add", "forget", "confirm", "flag", "erase"]
 MemoryProviderCallOutcome = Literal[
-    "ok", "pending", "held", "not_found", "unsupported", "timeout", "error", "cancelled"
+    "ok", "pending", "held", "not_found", "unsupported", "timeout", "error", "cancelled", "over_budget"
 ]
 
 MEMORY_SCOPES: Final = get_args(MemoryScope)

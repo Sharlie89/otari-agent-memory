@@ -1,6 +1,7 @@
 """Metering calls to a memory provider Otari does not run: the rate, the wrapper and the report."""
 
 import asyncio
+import dataclasses
 import uuid
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -28,6 +29,7 @@ from gateway.services.memory import (
     EffectiveMemoryProvider,
     ExternalProviderConfig,
     MemoryBackendFactory,
+    MemoryBudgetExceededError,
     MemoryProviderType,
     MemoryProviderTypes,
     MeteredMemoryBackend,
@@ -51,11 +53,17 @@ WRITE = MemoryWrite(text=SECRET_TEXT, kind="fact", scope="workspace", external=F
 
 
 class _Meter:
-    def __init__(self) -> None:
+    def __init__(self, *, spent: bool = False) -> None:
         self.calls: list[ProviderCall] = []
+        self.spent = spent
+        self.asked: list[tuple[uuid.UUID, uuid.UUID | None, str | None]] = []
 
     def record(self, call: ProviderCall) -> None:
         self.calls.append(call)
+
+    def over_budget(self, workspace_id: uuid.UUID, member_id: uuid.UUID | None, api_key_id: str | None) -> bool:
+        self.asked.append((workspace_id, member_id, api_key_id))
+        return self.spent
 
 
 class _Backend:
@@ -114,8 +122,10 @@ class _Backend:
         await self._answer()
 
 
-def _metered(backend: _Backend, pricing: ProviderCallPricing | None = None) -> tuple[MeteredMemoryBackend, _Meter]:
-    meter = _Meter()
+def _metered(
+    backend: _Backend, pricing: ProviderCallPricing | None = None, *, spent: bool = False
+) -> tuple[MeteredMemoryBackend, _Meter]:
+    meter = _Meter(spent=spent)
     provider = MeteredProvider(PROVIDER, "Team memory", "everos", pricing or ProviderCallPricing())
     return MeteredMemoryBackend(backend, provider, meter), meter
 
@@ -328,3 +338,54 @@ def test_a_sessions_priced_provider_calls_are_added_to_what_it_cost() -> None:
     assert ProviderCallCost(calls=2, cost=0.0, unpriced=2).charged_to(usage) == usage
     unknown = SessionUsage(requests=1, input_tokens=1, output_tokens=1, cache_read_tokens=0, cost=None)
     assert ProviderCallCost(calls=1, cost=0.25, unpriced=0).charged_to(unknown).cost is None
+
+
+# -- Budgets ---------------------------------------------------------------------
+
+
+class _Counting(_Backend):
+    def __init__(self) -> None:
+        super().__init__()
+        self.recalls = 0
+
+    async def recall(self, ctx: MemoryContext, turn: str, context: Sequence[str], *, limit: int) -> list[MemoryItem]:
+        self.recalls += 1
+        return await super().recall(ctx, turn, context, limit=limit)
+
+
+@pytest.mark.asyncio
+async def test_a_priced_call_over_budget_is_not_made_and_is_metered_as_refused() -> None:
+    provider = _Counting()
+    backend, meter = _metered(provider, ProviderCallPricing.checked(0.002, None), spent=True)
+
+    with pytest.raises(MemoryBudgetExceededError):
+        await backend.recall(CTX, "deploy", (), limit=3)
+
+    assert provider.recalls == 0, "the provider is never asked"
+    [call] = meter.calls
+    assert (call.outcome, call.cost, call.member_id) == ("over_budget", None, CTX.member_id)
+    assert meter.asked == [(WORKSPACE, CTX.member_id, "key-1")]
+
+
+@pytest.mark.asyncio
+async def test_a_call_that_costs_nothing_or_is_exempt_is_never_held_to_a_budget() -> None:
+    unpriced, unpriced_meter = _metered(_Backend(), spent=True)
+    await unpriced.recall(CTX, "deploy", (), limit=3)
+    exempt, exempt_meter = _metered(_Backend(), ProviderCallPricing.checked(0.002, None), spent=True)
+    await exempt.recall(dataclasses.replace(CTX, budget_exempt=True), "deploy", (), limit=3)
+
+    assert unpriced_meter.asked == [] and unpriced_meter.calls[0].outcome == "ok"
+    assert exempt_meter.asked == []
+    [call] = exempt_meter.calls
+    assert (call.cost, call.counts_toward_budget) == (Decimal("0.002"), False), "recorded, not charged"
+
+
+@pytest.mark.asyncio
+async def test_an_over_budget_call_reaches_an_agent_as_a_budget_refusal() -> None:
+    from gateway.exceptions.memory_exceptions import MemoryBudgetExceededError as Refusal
+    from gateway.services.memory._access import _refusal
+
+    refusal = _refusal(MemoryBudgetExceededError("spent"))
+
+    assert isinstance(refusal, Refusal)
+    assert (refusal.status_code, refusal.error_code) == (403, "budget_exceeded")

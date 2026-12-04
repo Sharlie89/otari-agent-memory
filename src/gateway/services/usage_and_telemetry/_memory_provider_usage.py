@@ -4,19 +4,27 @@ Memory names what it needs as ``ProviderCallMeter``; the rows are this domain's,
 queued the moment it ends and written with the others on the metering pool, about once a second, so automatic
 recall never waits on a database write of its own. The queue is bounded: a full one drops the row and logs it
 rather than hold a request up.
+
+A priced call is charged to the budgets of the key, member and workspace that caused it in the transaction that
+writes its row, so the record and the charge never drift apart: a batch that fails leaves neither. A charge that
+leaves a budget used up marks its caller, and :meth:`MemoryProviderUsageWriter.over_budget` refuses that caller's
+next priced call until the budget's window starts again, or for ``recheck`` at most, after which one more call is
+let through and charged to find out again. A budget can therefore be overshot by the calls already in flight and
+queued when it ran out, and by one call per ``recheck`` per gateway after that.
 """
 
 import asyncio
 import contextlib
+import uuid
 from collections import defaultdict
-from collections.abc import Iterable
-from datetime import datetime
+from collections.abc import Callable, Iterable
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any, cast
 
 from gateway.core.database import DATA_ERRORS, DATABASE_ERRORS, describe_database_error
 from gateway.core.sql import utc_iso
-from gateway.core.unit_of_work import create_log_unit_of_work
+from gateway.core.unit_of_work import create_log_unit_of_work_with_session
 from gateway.log_config import logger
 from gateway.models.memory import (
     MEMORY_PROVIDER_BILLED_OUTCOMES,
@@ -31,7 +39,10 @@ from gateway.schemas.usage_and_telemetry import (
     MemoryProviderUsage,
     MemoryProviderUsageRow,
 )
+from gateway.services.budgets import ChargedSubject, UnreservedCharge, UnreservedSpend
 from gateway.services.memory import ProviderCall
+
+_Subject = tuple[uuid.UUID, str | None, str | None]
 
 
 class MemoryProviderUsageWriter:
@@ -42,8 +53,24 @@ class MemoryProviderUsageWriter:
     """
 
     def __init__(
-        self, *, max_batch: int = 200, flush_interval: float = 1.0, max_queue: int = 10_000, stop_timeout: float = 10.0
+        self,
+        *,
+        enforce: bool = True,
+        recheck: timedelta = timedelta(seconds=60),
+        max_batch: int = 200,
+        flush_interval: float = 1.0,
+        max_queue: int = 10_000,
+        stop_timeout: float = 10.0,
+        retries: int = 2,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
+        """``enforce`` false (a deployment whose budget strategy is disabled) still charges and never refuses."""
+        self._enforce = enforce
+        self._recheck = recheck
+        self._retries = retries
+        self._now = now
+        # Each caller a charge left over budget, and until when its priced calls are refused.
+        self._over_budget: dict[_Subject, datetime] = {}
         self._queue: asyncio.Queue[ProviderCall] = asyncio.Queue(maxsize=max_queue)
         self._max_batch = max_batch
         self._flush_interval = flush_interval
@@ -64,6 +91,19 @@ class MemoryProviderUsageWriter:
         except asyncio.QueueFull:
             self.dropped += 1
             logger.warning("The memory provider usage queue is full; a call to %s was not kept", call.provider_type)
+
+    def over_budget(self, workspace_id: uuid.UUID, member_id: uuid.UUID | None, api_key_id: str | None) -> bool:
+        """Whether a charge left a budget of this caller used up, and its window has not started again since."""
+        if not self._enforce:
+            return False
+        subject = (workspace_id, None if member_id is None else str(member_id), api_key_id)
+        until = self._over_budget.get(subject)
+        if until is None:
+            return False
+        if self._now() >= until:
+            del self._over_budget[subject]
+            return False
+        return True
 
     async def start(self) -> None:
         self._stopping = False
@@ -128,7 +168,7 @@ class MemoryProviderUsageWriter:
         if not batch:
             return
         try:
-            await self._insert(batch)
+            await self._insert_retrying(batch)
         except DATA_ERRORS as exc:
             logger.warning(
                 "A batch of memory provider calls was refused; writing it row by row: %s", describe_database_error(exc)
@@ -143,10 +183,47 @@ class MemoryProviderUsageWriter:
             self.dropped += len(batch)
             logger.warning("%d memory provider calls were not kept: %s", len(batch), describe_database_error(exc))
 
-    @staticmethod
-    async def _insert(batch: list[ProviderCall]) -> None:
-        async with create_log_unit_of_work() as uow, uow:
+    async def _insert_retrying(self, batch: list[ProviderCall]) -> None:
+        """Write a batch, trying again on a failure the database may not repeat, such as a deadlock."""
+        for attempt in range(self._retries + 1):
+            try:
+                await self._insert(batch)
+                return
+            except DATA_ERRORS:
+                raise
+            except DATABASE_ERRORS:
+                if attempt == self._retries:
+                    raise
+                await asyncio.sleep(0.2 * 2**attempt)
+
+    async def _insert(self, batch: list[ProviderCall]) -> None:
+        """Write the rows and charge their costs in one transaction."""
+        now = self._now()
+        charges = [
+            UnreservedCharge(
+                workspace_id=call.workspace_id,
+                user_id=None if call.member_id is None else str(call.member_id),
+                api_key_id=call.api_key_id,
+                cost=call.cost,
+            )
+            for call in batch
+            if call.cost is not None and call.counts_toward_budget
+        ]
+        async with create_log_unit_of_work_with_session() as (session, uow), uow:
             await MemoryProviderCallRepository(uow).add_many([_row(call) for call in batch])
+            charged = await UnreservedSpend(session).charge(charges, now=now)
+        self._mark(charged, now)
+
+    def _mark(self, charged: dict[_Subject, ChargedSubject], now: datetime) -> None:
+        for subject, outcome in charged.items():
+            if not outcome.exhausted:
+                self._over_budget.pop(subject, None)
+                continue
+            latest = now + self._recheck
+            until = outcome.until
+            if until is not None and until.tzinfo is None:
+                until = until.replace(tzinfo=UTC)
+            self._over_budget[subject] = latest if until is None else min(until, latest)
 
 
 def _row(call: ProviderCall) -> dict[str, Any]:
@@ -160,13 +237,15 @@ def _row(call: ProviderCall) -> dict[str, Any]:
         "latency_ms": call.latency_ms,
         "results": call.results,
         "api_key_id": call.api_key_id,
+        "member_id": call.member_id,
         "session_id": call.session_id[:SOURCE_MAX_LENGTH] if call.session_id else None,
         "cost": call.cost,
+        "counts_toward_budget": call.counts_toward_budget,
         "created_at": call.at,
     }
 
 
-_FAILED: frozenset[str] = frozenset({"unsupported", "timeout", "error", "cancelled"})
+_FAILED: frozenset[str] = frozenset({"unsupported", "timeout", "error", "cancelled", "over_budget"})
 _BILLED: frozenset[str] = frozenset(MEMORY_PROVIDER_BILLED_OUTCOMES)
 
 

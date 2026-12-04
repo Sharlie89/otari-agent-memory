@@ -24,6 +24,7 @@ from datetime import UTC, datetime
 
 from gateway.exceptions import TenancyError
 from gateway.exceptions.memory_exceptions import (
+    MemoryBudgetExceededError,
     MemoryEntryNotFoundError,
     MemoryForgottenError,
     MemoryGuardrailRefusedError,
@@ -52,6 +53,7 @@ from gateway.ports.memory_backend_port import (
 )
 from gateway.ports.memory_backend_resolver_port import MemoryBackendChooser, MemoryBackendResolver
 from gateway.services.memory._experiment import ActivityEvent, ExperimentArm
+from gateway.services.memory._provider_usage import MemoryBudgetExceededError as OverBudget
 from gateway.services.memory._service import MemoryCaller, MemoryInForce, MemoryOffer, MemoryService, require_write
 
 
@@ -328,6 +330,7 @@ class MemoryAccess:
             can_write=caller.can_write and caller.key_may_write,
             manages_workspace=caller.is_manager,
             shares=in_force.workspace_scope,
+            budget_exempt=caller.budget_exempt,
         )
         return ctx, await _answered(self._backend_of(caller, ctx))
 
@@ -351,6 +354,8 @@ def _refusal(exc: MemoryBackendError) -> TenancyError:
         return MemoryEntryNotFoundError()
     if isinstance(exc, MemoryCapabilityError):
         return MemoryNotSupportedError(exc.capability.value)
+    if isinstance(exc, OverBudget):
+        return MemoryBudgetExceededError()
     logger.warning("The memory backend could not answer: %s", type(exc).__name__)
     return MemoryUnavailableError()
 

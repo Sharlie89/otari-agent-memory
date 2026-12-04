@@ -7,7 +7,7 @@ flushes it before reading them back.
 
 import uuid
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any, cast
 
@@ -18,8 +18,13 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from gateway.core.config import API_ROOT
+from gateway.exceptions.memory_exceptions import BUDGET_EXCEEDED
+from gateway.models.api_keys import APIKey
+from gateway.models.budgets import SCOPE_WORKSPACE, Budget, ScopedBudget
 from gateway.models.tenancy import Organization, Workspace
 from gateway.models.usage import MemoryProviderCall
+from gateway.models.users import User as BillingUser
+from gateway.services.memory import ProviderCall
 from gateway.services.usage_and_telemetry import MemoryProviderUsageWriter
 
 from .test_memory_mcp import DEPLOY, _call, _key
@@ -223,3 +228,197 @@ def test_a_rate_out_of_bounds_is_refused(
         headers=master_key_header,
     )
     assert created.status_code == 422, created.text
+
+
+# -- Budgets -----------------------------------------------------------------------
+
+
+def _budgeted(
+    db_session_factory: Callable[[], Session], *, max_budget: str, ceiling: str | None = None
+) -> tuple[str, str]:
+    """Hold the newest key's billed user to ``max_budget``, and its workspace to ``ceiling``; the user and key ids.
+
+    ``_key`` mints keys exempt from budgets, so the key is made to count first.
+    """
+    with db_session_factory() as session:
+        key = session.scalars(select(APIKey).order_by(APIKey.created_at.desc())).first()
+        assert key is not None and key.user_id is not None
+        key.exclude_from_budget = False
+        budget = Budget(max_budget=Decimal(max_budget))
+        session.add(budget)
+        session.flush()
+        user = session.get(BillingUser, key.user_id)
+        assert user is not None
+        user.budget_id = budget.budget_id
+        if ceiling is not None:
+            capped = Budget(max_budget=Decimal(ceiling))
+            session.add(capped)
+            session.flush()
+            session.add(
+                ScopedBudget(scope_type=SCOPE_WORKSPACE, scope_id=str(key.workspace_id), budget_id=capped.budget_id)
+            )
+        session.commit()
+        return key.user_id, key.id
+
+
+def _spend(db_session_factory: Callable[[], Session], user_id: str) -> Decimal:
+    with db_session_factory() as session:
+        user = session.get(BillingUser, user_id)
+        assert user is not None
+        return user.spend
+
+
+def _ceiling_spend(db_session_factory: Callable[[], Session]) -> Decimal:
+    with db_session_factory() as session:
+        ceiling = session.scalars(select(ScopedBudget).where(ScopedBudget.scope_type == SCOPE_WORKSPACE)).one()
+        return ceiling.current_spend
+
+
+def test_a_priced_call_is_charged_to_the_budgets_of_the_key_that_made_it(
+    memory_client: TestClient,
+    served: _Served,
+    master_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+) -> None:
+    headers = _key(memory_client, master_key_header, db_session_factory)
+    user_id, key_id = _budgeted(db_session_factory, max_budget="10", ceiling="10")
+    _connect(memory_client, master_key_header, pricing={"per_call": 0.25})
+    _switches(memory_client, db_session_factory, master_key_header, write_policy="auto")
+
+    _call(memory_client, headers, "memory_propose", text=DEPLOY, kind="procedure")
+    _call(memory_client, headers, "memory_search", query="deploy", limit=5)
+    _flush(memory_client)
+
+    assert _spend(db_session_factory, user_id) == Decimal("0.5")
+    assert _ceiling_spend(db_session_factory) == Decimal("0.5")
+    rows = _rows(db_session_factory)
+    assert all(row.counts_toward_budget and row.api_key_id == key_id for row in rows)
+    assert {str(row.member_id) for row in rows} == {user_id}
+
+
+def test_a_spent_budget_stops_priced_calls_as_it_stops_a_model_request(
+    memory_client: TestClient,
+    served: _Served,
+    master_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+) -> None:
+    headers = _key(memory_client, master_key_header, db_session_factory)
+    user_id, _ = _budgeted(db_session_factory, max_budget="0.3")
+    _connect(memory_client, master_key_header, pricing={"per_call": 0.25})
+    _switches(memory_client, db_session_factory, master_key_header, write_policy="auto", auto_recall=True)
+
+    assert _call(memory_client, headers, "memory_propose", text=DEPLOY, kind="procedure")["isError"] is False
+    _flush(memory_client)
+    assert _call(memory_client, headers, "memory_search", query="deploy", limit=5)["isError"] is False
+    _flush(memory_client)
+    assert _spend(db_session_factory, user_id) == Decimal("0.5"), "the call in flight when it ran out is charged"
+    asked = len(served.paths)
+
+    refused = _call(memory_client, headers, "memory_search", query="deploy", limit=5)
+    with _provider(_completion(None)):
+        chat = _chat(memory_client, headers, messages=[{"role": "user", "content": ASK}])
+    _flush(memory_client)
+
+    assert refused["isError"] is True
+    assert refused["content"][0]["text"] == BUDGET_EXCEEDED
+    # The request itself is refused by the same spent budget before memory is asked anything.
+    assert chat.status_code == 403
+    assert chat.headers["Otari-Error-Code"] == "budget_exceeded"
+    assert len(served.paths) == asked, "the provider is not called past the budget"
+    assert _rows(db_session_factory)[-1].outcome == "over_budget"
+    assert _spend(db_session_factory, user_id) == Decimal("0.5"), "a refused call costs nothing"
+
+
+def test_an_exempt_key_records_the_cost_and_charges_nothing(
+    memory_client: TestClient,
+    served: _Served,
+    master_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+) -> None:
+    headers = _key(memory_client, master_key_header, db_session_factory)
+    user_id, _ = _budgeted(db_session_factory, max_budget="0.1")
+    with db_session_factory() as session:
+        for key in session.scalars(select(APIKey)):
+            key.exclude_from_budget = True
+        session.commit()
+    _connect(memory_client, master_key_header, pricing={"per_call": 0.25})
+    _switches(memory_client, db_session_factory, master_key_header, write_policy="auto")
+
+    for _ in range(2):
+        assert _call(memory_client, headers, "memory_search", query="deploy", limit=5)["isError"] is False
+        _flush(memory_client)
+
+    assert _spend(db_session_factory, user_id) == Decimal(0)
+    assert [(row.cost, row.counts_toward_budget) for row in _rows(db_session_factory)] == [
+        (Decimal("0.25"), False),
+        (Decimal("0.25"), False),
+    ]
+
+
+def _charge(client: TestClient, call: ProviderCall) -> None:
+    writer = cast(MemoryProviderUsageWriter, cast(FastAPI, client.app).state.memory_provider_usage)
+    writer.record(call)
+    _flush(client)
+
+
+def _provider_call(workspace_id: uuid.UUID, member_id: uuid.UUID | None, cost: str) -> ProviderCall:
+    return ProviderCall(
+        workspace_id=workspace_id,
+        # A removed provider, whose name the row keeps.
+        provider_id=None,  # type: ignore[arg-type]
+        provider_name="Team memory",
+        provider_type="everos",
+        operation="add",
+        outcome="ok",
+        latency_ms=12,
+        results=None,
+        api_key_id=None,
+        session_id=None,
+        cost=Decimal(cost),
+        at=datetime.now(UTC),
+        member_id=member_id,
+    )
+
+
+def test_a_call_no_key_made_is_charged_to_the_member_it_ran_as_or_else_to_the_workspace(
+    memory_client: TestClient, master_key_header: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    _key(memory_client, master_key_header, db_session_factory)
+    user_id, _ = _budgeted(db_session_factory, max_budget="10", ceiling="10")
+    workspace_id = uuid.UUID(_workspace_id(db_session_factory))
+    _charge(memory_client, _provider_call(workspace_id, uuid.UUID(user_id), "0.2"))
+    _charge(memory_client, _provider_call(workspace_id, None, "0.3"))
+
+    assert _spend(db_session_factory, user_id) == Decimal("0.2"), "an approval or a dashboard call bills its member"
+    assert _ceiling_spend(db_session_factory) == Decimal("0.5"), "a call about the whole workspace bills it alone"
+
+
+def test_a_charge_after_a_window_ended_lands_in_the_new_window(
+    memory_client: TestClient, master_key_header: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    _key(memory_client, master_key_header, db_session_factory)
+    user_id, _ = _budgeted(db_session_factory, max_budget="10", ceiling="10")
+    workspace_id = uuid.UUID(_workspace_id(db_session_factory))
+    ended = datetime.now(UTC) - timedelta(hours=1)
+    with db_session_factory() as session:
+        user = session.get(BillingUser, user_id)
+        assert user is not None
+        user.spend = Decimal(9)
+        user.next_budget_reset_at = ended
+        budget = session.get(Budget, user.budget_id)
+        assert budget is not None
+        budget.budget_duration_sec = 86_400
+        ceiling = session.scalars(select(ScopedBudget).where(ScopedBudget.scope_type == SCOPE_WORKSPACE)).one()
+        ceiling.current_spend = Decimal(9)
+        ceiling.period_end = ended
+        session.get(Budget, ceiling.budget_id).budget_duration_sec = 86_400  # type: ignore[union-attr]
+        session.commit()
+
+    _charge(memory_client, _provider_call(workspace_id, uuid.UUID(user_id), "0.2"))
+
+    assert _spend(db_session_factory, user_id) == Decimal("0.2")
+    assert _ceiling_spend(db_session_factory) == Decimal("0.2")
+    with db_session_factory() as session:
+        user = session.get(BillingUser, user_id)
+        assert user is not None and user.next_budget_reset_at is not None
+        assert user.next_budget_reset_at > datetime.now(UTC)
