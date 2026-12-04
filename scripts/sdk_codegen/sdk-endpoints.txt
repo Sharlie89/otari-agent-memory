@@ -453,6 +453,7 @@ GET /api/v1/organizations/me/usage                              # dashboard-only
 GET /api/v1/organizations/me/usage/count                        # dashboard-only
 GET /api/v1/organizations/me/usage/summary                      # dashboard-only
 GET /api/v1/organizations/me/usage/series                       # dashboard-only
+GET /api/v1/organizations/me/usage/memory-providers             # dashboard-only
 GET /api/v1/organizations/me/routing-policies                   # dashboard-only
 POST /api/v1/organizations/me/routing-policies                  # dashboard-only
 DELETE /api/v1/organizations/me/routing-policies/{name}         # dashboard-only

@@ -317,6 +317,7 @@ def _experiment_public(workspace_id: uuid.UUID, report: ExperimentReport) -> Mem
         memory_call_tokens_per_session=report.memory_call_tokens_per_session,
         memory_call_cost_per_session=report.memory_call_cost_per_session,
         cost_includes_memory_calls=report.cost_includes_memory_calls,
+        cost_includes_provider_calls=report.cost_includes_provider_calls,
         recalls=report.recalls,
         recalls_with_results=report.recalls_with_results,
         searches=report.searches,

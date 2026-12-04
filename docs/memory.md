@@ -358,7 +358,12 @@ is connected or allowed, and `unavailable` that the providers could not be read.
   an arm, from the moment the experiment began.
 - Memory's own model calls are charged to the arms Otari's own memory serves, as a
   per-session share. A provider Otari does not run bills its own model calls to
-  its own account, which Otari does not meter, so its arm is charged none.
+  its own account, which Otari does not meter, so its arm is charged none of those.
+  What Otari's calls to it cost is charged instead, to the very session each call
+  served, where the operator set the provider a rate (see
+  [What calls to a provider cost](#what-calls-to-a-provider-cost)). With no rate its
+  calls add nothing, and the report says so (`cost_includes_provider_calls` is
+  `false`).
 
 ## The tools
 
@@ -695,6 +700,60 @@ tool call says so.
 - **Building a provider.** `scripts/check_memory_provider_conformance.py
   --base-url <url>` checks a running service against the protocol's HTTP
   binding.
+
+### What calls to a provider cost
+
+The provider bills its customer directly; Otari meters what it asked of it.
+Every call to a provider Otari does not run leaves one usage row: the
+operation (`recall`, `search`, `get`, `add`, `forget`, `confirm`, `flag` or
+`erase`), the provider, the workspace, how long it took, how many items a
+recall or search returned, and what came of it: `ok`; `pending` or `held` for a
+write the provider will decide or holds for review; `not_found`; `unsupported`,
+refused before it left; `timeout`; `error`; `cancelled`, a call its caller
+stopped waiting for, as automatic recall does once its time is up; or
+`over_budget`, not made because a budget that pays for it was used up. A row keeps
+no memory text, no query and no credential. Otari's own memory makes no such
+calls: what it costs is its own model calls, on the ordinary usage rows.
+
+The rows are written in batches about once a second, on the metering pool and
+off the request path, so automatic recall never waits on its own metering. A
+gateway that stops writes what it has queued first; one that cannot reach its
+database drops the batch and logs it, as the usage log writer does.
+
+- **Money only at a rate the operator sets.** On **Memory providers**, a
+  provider takes a **Price per call** and, for operations it prices apart, a
+  **Price by operation** (`pricing` in `POST` and `PATCH /api/v1/memory/providers`:
+  `{"per_call": 0.001, "per_operation": {"recall": 0.002}}`, USD, from 0 to 100
+  per call). A call is priced at the rate in force when it is made, and only
+  when the provider answered it (`ok`, `pending`, `held` or `not_found`). With no
+  rate, calls are counted and timed and their cost stays empty, never a guess.
+- **Where it shows.** **Sessions**, **Memory providers** totals the calls of the
+  workspaces you may read over a period, by provider and operation; the
+  workspace's **Memory** tab shows its own last 30 days while it runs on such a
+  provider. Both read `GET /api/v1/organizations/me/usage/memory-providers`,
+  whose scope comes from your membership and which `workspace_id` narrows.
+- **Budgets.** A priced call is charged, in dollars, to every budget a model
+  request of the same caller settles against: the user's own budget and the
+  spend ceilings on the key, the member, the workspace and the organization. A
+  ceiling narrowed to one model provider is left out. It is charged after the
+  fact and with no hold, as a batch's results are, in the transaction that
+  writes its usage row, so the row and the charge never disagree. A key marked
+  **Exempt from budget** has the cost recorded and not charged. A call no key
+  made (approving a held write with no key behind it) is charged to the member
+  it ran as, and a call about a whole workspace to the workspace and its
+  organization alone. A cost that lands after a budget's window ended starts
+  the new window first and counts in it.
+- **A spent budget stops the calls.** Once a charge leaves one of those budgets
+  used up, the caller's next priced calls to the provider are not made: a tool
+  call answers that memory's budget is used up (`budget_exceeded`) and
+  automatic recall goes on without memory, as it does when a provider does not
+  answer. The row says `over_budget` and costs nothing. A request whose own
+  budget is spent is refused before memory is asked anything, as always. Since
+  the charge comes after the call, a budget can be overshot by the calls in
+  flight when it runs out, and by one call a minute per gateway while it stays
+  spent, which is how a raised budget is noticed. A call to a provider with no
+  rate is never stopped, and a deployment whose `budget_strategy` is `disabled`
+  charges and never stops one.
 
 ### An MCP memory server
 

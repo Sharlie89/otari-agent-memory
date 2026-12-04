@@ -130,6 +130,12 @@ These are settled after the fact, so do not treat them as a hard real-time cap:
   batch-heavy workloads in dollars, not tokens.
 - **Attachment descriptions** (the vision side-call for an attachment) settle
   dollars only.
+- **Calls to a memory provider** Otari does not run settle dollars only, on the
+  user's budget and every ceiling that caps all providers, when the call's usage
+  row is written. They hold nothing first, so a caller can pass a cap by the
+  calls in flight when it ran out; after that the provider is not called for it
+  until the budget resets. See
+  [Agent memory](memory.md#what-calls-to-a-provider-cost).
 - **Video jobs** reserve the video's length at the model's per-second price when
   the job starts, and settle in dollars once the provider reports the job
   complete.

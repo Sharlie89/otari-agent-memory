@@ -13,11 +13,13 @@ from typing import Annotated, Any, Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from gateway.models.memory import (
+    MEMORY_PROVIDER_MAX_CALL_PRICE,
     MEMORY_PROVIDER_NAME_MAX_LENGTH,
     MEMORY_PROVIDER_TYPE_MAX_LENGTH,
     MemoryKind,
     MemoryProviderLocality,
     MemoryProviderMode,
+    MemoryProviderOperation,
     MemoryReviewReason,
     MemoryScope,
     MemoryTrust,
@@ -363,6 +365,10 @@ class MemoryExperimentPublic(BaseModel):
     cost_includes_memory_calls: bool = Field(
         description="Whether the cost differences include memory's own model calls; false where one has no price."
     )
+    cost_includes_provider_calls: bool = Field(
+        description="Whether every call an arm's session made to a memory provider Otari does not run was priced "
+        "and is in the cost differences; false where a provider has no rate, whose calls then add nothing."
+    )
     recalls: int = Field(description="Turns automatic recall searched for.")
     recalls_with_results: int = Field(description="Turns it added something to.")
     searches: int = Field(description="Searches agents ran with memory's tool.")
@@ -504,6 +510,26 @@ class MemoryProviderTypePublic(BaseModel):
     )
 
 
+CallPrice = Annotated[float, Field(ge=0, le=MEMORY_PROVIDER_MAX_CALL_PRICE, allow_inf_nan=False)]
+
+
+class MemoryProviderPricing(BaseModel):
+    """What one call to a provider costs, as its operator says: a price per call, and any operation priced apart.
+
+    Otari prices a call only where it has a rate, and only when the provider answered it. A provider with no
+    pricing has its calls counted and timed, never priced.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    per_call: CallPrice | None = Field(
+        default=None, description="USD for one call of any operation per_operation does not name; null prices none."
+    )
+    per_operation: dict[MemoryProviderOperation, CallPrice] = Field(
+        default_factory=dict, description="USD for one call of each operation named, in place of per_call."
+    )
+
+
 class MemoryProviderPublic(BaseModel):
     """A memory provider the deployment connected. Its key is never returned, only its last four characters."""
 
@@ -526,6 +552,9 @@ class MemoryProviderPublic(BaseModel):
     options: dict[str, Any] | None = Field(
         description="What its type takes beyond the address and key, as it was checked; null where it has none. "
         "Never a credential: the key is the one secret a provider keeps."
+    )
+    pricing: MemoryProviderPricing | None = Field(
+        description="What one call costs, where the operator set a rate; null where calls are counted, not priced."
     )
     organizations: int = Field(description="Organizations that chose it.")
     workspaces: int = Field(description="Workspaces that chose it.")
@@ -555,6 +584,9 @@ class MemoryProviderCreate(BaseModel):
         description="What its type takes beyond the address and key, checked by the type; see each type's "
         "takes_options. Not secret: stored as written and returned by the list. A key goes in api_key, never in a "
         "mapping constant.",
+    )
+    pricing: MemoryProviderPricing | None = Field(
+        default=None, description="What one call costs; null counts and times its calls without pricing them."
     )
     enabled: bool = True
     is_default: bool = Field(default=False, description="Make it what every inheriting organization uses.")
@@ -590,6 +622,9 @@ class MemoryProviderUpdate(BaseModel):
         default=None, description="Replace its options; null removes them. Changing them asks it again what it can do."
     )
     _options = field_validator("options")(_bounded_options)
+    pricing: MemoryProviderPricing | None = Field(
+        default=None, description="Replace what one call costs; null removes the rate, so calls are no longer priced."
+    )
     enabled: bool | None = None
     is_default: bool | None = None
     moves: MemoryProviderMoves | None = Field(

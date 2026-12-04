@@ -262,6 +262,13 @@ the hook evaluates in process and never calls this route.
 
 Usage rows, the usage log writer, OTLP ingest and coding-agent telemetry.
 
+The rows of calls to a memory provider Otari does not run (`memory_provider_calls`)
+are usage too: memory names what it needs as `ProviderCallMeter`, and this domain
+implements it with a writer that inserts them in batches off the request path,
+charging each priced call to its caller's budgets in the same transaction through
+the budgets domain's `UnreservedSpend`, and reads them back for the dashboard and
+for memory's savings experiment.
+
 ### traces
 
 Agent traces: one agent session, its turns, and the spans inside them (each

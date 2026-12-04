@@ -74,6 +74,10 @@ workspace in the dashboard's switcher goes back to following it.
 The **Router savings** tab beside them has its own period control and none of
 these filters; it is covered under
 [Agent model recommendations](routing.md#agent-model-recommendations).
+Where the deployment offers agent memory, a **Memory providers** tab does the
+same for the calls memory made to providers Otari does not run: how many, what
+came of them, how long they took and, at a rate the operator set, what they
+cost. See [What calls to a provider cost](memory.md#what-calls-to-a-provider-cost).
 
 ## Find one request
 

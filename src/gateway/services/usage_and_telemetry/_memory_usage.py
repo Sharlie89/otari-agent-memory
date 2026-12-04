@@ -1,5 +1,7 @@
 """Agent memory's own model calls as usage rows, and the usage its savings experiment reads.
 
+The experiment also reads what each session's calls to a memory provider Otari does not run cost.
+
 Memory names what it needs as ``MemoryMeter`` and ``UsageLedger``; the usage rows are this domain's, so these
 implement both on its repository.
 """
@@ -10,8 +12,8 @@ from decimal import Decimal
 
 from gateway.core.metered_pricing import calculate_token_cost
 from gateway.core.unit_of_work import UnitOfWork
-from gateway.repositories.usage_and_telemetry import UsageLogRepository
-from gateway.services.memory import MemoryCallUsage, MemoryModels, ModelUse, SessionUsage
+from gateway.repositories.usage_and_telemetry import MemoryProviderCallRepository, UsageLogRepository
+from gateway.services.memory import MemoryCallUsage, MemoryModels, ModelUse, ProviderCallCost, SessionUsage
 from gateway.services.pricing_service import find_model_pricing
 
 
@@ -41,6 +43,7 @@ class MemoryUsageLedger:
     def __init__(self, uow: UnitOfWork) -> None:
         self._uow = uow
         self._usage = UsageLogRepository(uow)
+        self._provider_calls = MemoryProviderCallRepository(uow)
 
     async def sessions(self, workspace_id: uuid.UUID, since: datetime, until: datetime) -> dict[str, SessionUsage]:
         async with self._uow:
@@ -98,3 +101,18 @@ class MemoryUsageLedger:
                 cost=float(cost) if cost is not None else None,
             )
         return calls
+
+    async def provider_calls(
+        self, workspace_id: uuid.UUID, since: datetime, until: datetime
+    ) -> dict[str, ProviderCallCost]:
+        """Each session's calls to memory providers Otari does not run, in the window, by its trace id.
+
+        Priced when each call was made, at the provider's rate then; a call with no rate adds no cost and is counted
+        as unpriced.
+        """
+        async with self._uow:
+            sessions = await self._provider_calls.by_session(workspace_id, since=since, until=until)
+        return {
+            row.session_id: ProviderCallCost(calls=row.calls, cost=float(row.cost), unpriced=row.unpriced)
+            for row in sessions
+        }

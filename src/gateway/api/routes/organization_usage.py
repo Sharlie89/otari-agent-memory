@@ -73,6 +73,7 @@ from gateway.core.sql import MAX_FILTER_VALUES
 from gateway.core.surface import Surface
 from gateway.schemas.usage_and_telemetry import (
     Bucket,
+    MemoryProviderUsage,
     SeriesGroupBy,
     SummaryDimension,
     ToolFilter,
@@ -332,3 +333,23 @@ async def organization_usage_series(
         workspace_id=workspace_id,
     )
     return await usage.grouped_series(filters, scope, bucket=bucket, group_by=group_by)
+
+
+@router.get("/memory-providers")
+async def organization_memory_provider_usage(
+    identity: CurrentIdentity,
+    access: WorkspaceAccessDep,
+    usage: UsageServiceDep,
+    start_date: datetime | None = Query(default=None, description=_START_DESC),
+    end_date: datetime | None = Query(default=None, description=_END_DESC),
+    workspace_id: Annotated[uuid.UUID | None, Query(description=_WORKSPACE_DESC)] = None,
+) -> MemoryProviderUsage:
+    """What memory providers Otari does not run were asked for the caller's organization.
+
+    One row per call Otari made to such a provider: recall, search, get, add, forget, confirm, flag and erase,
+    counted with its outcome and timed. A call is priced only where the deployment's operator set the provider a
+    rate, and only when the provider answered it; with no rate `cost` stays null rather than estimated. Otari's own
+    memory makes no such calls. With no dates, the last 30 days.
+    """
+    workspaces = await access.readable_workspaces(user=identity, workspace_id=workspace_id)
+    return await usage.memory_providers(workspaces, start_date=start_date, end_date=end_date)
