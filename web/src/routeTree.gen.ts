@@ -46,6 +46,7 @@ import { Route as OrganizationIndexRouteImport } from './routes/organization.ind
 import { Route as OrganizationDomainsRouteImport } from './routes/organization.domains'
 import { Route as OrganizationGuardrailsRouteImport } from './routes/organization.guardrails'
 import { Route as OrganizationMembersRouteImport } from './routes/organization.members'
+import { Route as OrganizationMemoryRouteImport } from './routes/organization.memory'
 import { Route as OrganizationPricingRouteImport } from './routes/organization.pricing'
 import { Route as OrganizationProviderKeysRouteImport } from './routes/organization.provider-keys'
 import { Route as OrganizationSsoRouteImport } from './routes/organization.sso'
@@ -253,6 +254,11 @@ const OrganizationMembersRoute = OrganizationMembersRouteImport.update({
   path: '/members',
   getParentRoute: () => OrganizationRoute,
 } as any)
+const OrganizationMemoryRoute = OrganizationMemoryRouteImport.update({
+  id: '/memory',
+  path: '/memory',
+  getParentRoute: () => OrganizationRoute,
+} as any)
 const OrganizationPricingRoute = OrganizationPricingRouteImport.update({
   id: '/pricing',
   path: '/pricing',
@@ -403,6 +409,7 @@ export interface FileRoutesByFullPath {
   '/organization/domains': typeof OrganizationDomainsRoute
   '/organization/guardrails': typeof OrganizationGuardrailsRoute
   '/organization/members': typeof OrganizationMembersRoute
+  '/organization/memory': typeof OrganizationMemoryRoute
   '/organization/pricing': typeof OrganizationPricingRoute
   '/organization/provider-keys': typeof OrganizationProviderKeysRoute
   '/organization/sso': typeof OrganizationSsoRoute
@@ -456,6 +463,7 @@ export interface FileRoutesByTo {
   '/organization/domains': typeof OrganizationDomainsRoute
   '/organization/guardrails': typeof OrganizationGuardrailsRoute
   '/organization/members': typeof OrganizationMembersRoute
+  '/organization/memory': typeof OrganizationMemoryRoute
   '/organization/pricing': typeof OrganizationPricingRoute
   '/organization/provider-keys': typeof OrganizationProviderKeysRoute
   '/organization/sso': typeof OrganizationSsoRoute
@@ -517,6 +525,7 @@ export interface FileRoutesById {
   '/organization/domains': typeof OrganizationDomainsRoute
   '/organization/guardrails': typeof OrganizationGuardrailsRoute
   '/organization/members': typeof OrganizationMembersRoute
+  '/organization/memory': typeof OrganizationMemoryRoute
   '/organization/pricing': typeof OrganizationPricingRoute
   '/organization/provider-keys': typeof OrganizationProviderKeysRoute
   '/organization/sso': typeof OrganizationSsoRoute
@@ -580,6 +589,7 @@ export interface FileRouteTypes {
     | '/organization/domains'
     | '/organization/guardrails'
     | '/organization/members'
+    | '/organization/memory'
     | '/organization/pricing'
     | '/organization/provider-keys'
     | '/organization/sso'
@@ -633,6 +643,7 @@ export interface FileRouteTypes {
     | '/organization/domains'
     | '/organization/guardrails'
     | '/organization/members'
+    | '/organization/memory'
     | '/organization/pricing'
     | '/organization/provider-keys'
     | '/organization/sso'
@@ -693,6 +704,7 @@ export interface FileRouteTypes {
     | '/organization/domains'
     | '/organization/guardrails'
     | '/organization/members'
+    | '/organization/memory'
     | '/organization/pricing'
     | '/organization/provider-keys'
     | '/organization/sso'
@@ -1014,6 +1026,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof OrganizationMembersRouteImport
       parentRoute: typeof OrganizationRoute
     }
+    '/organization/memory': {
+      id: '/organization/memory'
+      path: '/memory'
+      fullPath: '/organization/memory'
+      preLoaderRoute: typeof OrganizationMemoryRouteImport
+      parentRoute: typeof OrganizationRoute
+    }
     '/organization/pricing': {
       id: '/organization/pricing'
       path: '/pricing'
@@ -1208,6 +1227,7 @@ interface OrganizationRouteChildren {
   OrganizationDomainsRoute: typeof OrganizationDomainsRoute
   OrganizationGuardrailsRoute: typeof OrganizationGuardrailsRoute
   OrganizationMembersRoute: typeof OrganizationMembersRoute
+  OrganizationMemoryRoute: typeof OrganizationMemoryRoute
   OrganizationPricingRoute: typeof OrganizationPricingRoute
   OrganizationProviderKeysRoute: typeof OrganizationProviderKeysRoute
   OrganizationSsoRoute: typeof OrganizationSsoRoute
@@ -1220,6 +1240,7 @@ const OrganizationRouteChildren: OrganizationRouteChildren = {
   OrganizationDomainsRoute: OrganizationDomainsRoute,
   OrganizationGuardrailsRoute: OrganizationGuardrailsRoute,
   OrganizationMembersRoute: OrganizationMembersRoute,
+  OrganizationMemoryRoute: OrganizationMemoryRoute,
   OrganizationPricingRoute: OrganizationPricingRoute,
   OrganizationProviderKeysRoute: OrganizationProviderKeysRoute,
   OrganizationSsoRoute: OrganizationSsoRoute,

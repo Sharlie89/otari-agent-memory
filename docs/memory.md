@@ -27,7 +27,8 @@ under a data key of its workspace.
    key, memory stores nothing.
 
 2. Turn it on for the organization. Its owners and admins set one switch for
-   every workspace of it; with it off, memory runs in none of them, whatever
+   every workspace of it, **Agent memory** on the organization's **Memory**
+   page; with it off, memory runs in none of them, whatever
    their own switches say, and nothing is deleted:
 
    ```bash
@@ -840,7 +841,7 @@ Each level chooses in one place, and a level that does not choose inherits:
 | Level | Who chooses | Where | Chooses |
 | --- | --- | --- | --- |
 | Deployment | Its operators | **Memory providers** (`/api/v1/memory/providers`) | Which providers are connected, and which one, if any, is the default. With no default, the default is Otari's own memory. |
-| Organization | Its owners and admins | **Memory provider** on the organization's General page (`/api/v1/organizations/me/memory/provider`) | The deployment's default, Otari's own memory, or one connected provider; whether its workspaces may choose; and the localities a provider must keep memory in to serve it. |
+| Organization | Its owners and admins | **Memory provider** on the organization's **Memory** page (`/api/v1/organizations/me/memory/provider`) | The deployment's default, Otari's own memory, or one connected provider; whether its workspaces may choose; and the localities a provider must keep memory in to serve it. |
 | Workspace | Its owners and admins, and the organization's | **Memory provider** on the workspace's Memory tab (`/api/v1/workspaces/{id}/memory/provider`) | Its organization's choice, or, where the organization lets workspaces choose, a provider the organization allows; and that provider's own settings. |
 
 The picker at each level names what inheriting gives today ("Deployment default

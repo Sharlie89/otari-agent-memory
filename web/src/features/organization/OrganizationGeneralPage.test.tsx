@@ -36,13 +36,13 @@ function mockApi(context: OrganizationContext = organizationContext()) {
   return requests
 }
 
-function renderPage(ui: ReactElement) {
+function renderPage(ui: ReactElement, deployment = bootstrap()) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
   return render(
     <QueryClientProvider client={client}>
-      <DeploymentProvider value={bootstrap()}>{ui}</DeploymentProvider>
+      <DeploymentProvider value={deployment}>{ui}</DeploymentProvider>
     </QueryClientProvider>,
   )
 }
@@ -181,6 +181,18 @@ describe("OrganizationGeneralPage", () => {
       screen.queryByRole("button", { name: /Create organization/ }),
     ).toBeNull()
     expect(screen.queryByRole("button", { name: "Switch" })).toBeNull()
+  })
+
+  it("leaves agent memory to the organization's Memory page", async () => {
+    const requests = mockApi()
+    renderPage(
+      <OrganizationGeneralPage />,
+      bootstrap({ surfaces: [...bootstrap().surfaces, "memory"] }),
+    )
+
+    await screen.findByText("Default Organization")
+    expect(screen.queryByRole("switch", { name: "Agent memory" })).toBeNull()
+    expect(requests.filter(({ url }) => url.includes("/memory"))).toEqual([])
   })
 
   it("deletes the organization through the active-organization endpoint once confirmed", async () => {
