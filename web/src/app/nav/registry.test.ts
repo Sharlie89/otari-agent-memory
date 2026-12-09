@@ -105,6 +105,7 @@ describe("nav registry", () => {
       "Spend & budgets",
       "Providers",
       "Guardrails",
+      "Memory",
       "Org settings",
       "Settings",
       "Accounts",
@@ -410,6 +411,7 @@ describe("nav registry", () => {
       "budgets",
       "keys",
       "mcp_catalog",
+      "memory",
       "models",
       "organization_guardrails",
       "organization_providers",
@@ -499,11 +501,13 @@ describe("nav registry", () => {
     expect(general?.items.map((item) => item.to)).toEqual([
       "/organization/provider-keys",
       "/organization/guardrails",
+      "/organization/memory",
       "/organization",
     ])
     expect(general?.items.map((item) => item.label)).toEqual([
       "Providers",
       "Guardrails",
+      "Memory",
       "Org settings",
     ])
     // Providers groups the organization's two kinds of provider key.
@@ -1009,6 +1013,7 @@ const ORGANIZATION = [
   "/organization/provider-keys",
   "/organization/web-search-keys",
   "/organization/guardrails",
+  "/organization/memory",
   "/organization",
 ]
 const DEPLOYMENT = [

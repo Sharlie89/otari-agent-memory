@@ -225,6 +225,14 @@ const ORGANIZATION_NAV_SECTIONS = [
         surface: "organization_guardrails",
         icon: FiShield,
       },
+      // The organization's agent memory: its switch, and which provider keeps
+      // it. Not the deployment rail's Memory providers, which connects them.
+      {
+        to: "/organization/memory",
+        label: "Memory",
+        surface: "memory",
+        icon: FiDatabase,
+      },
       {
         to: "/organization",
         label: "Org settings",

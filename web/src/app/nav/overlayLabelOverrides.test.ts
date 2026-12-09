@@ -42,6 +42,7 @@ describe("a build that replaces the label-override module", () => {
     expect(general()?.items.map((item) => item.label)).toEqual([
       "Provider keys",
       "Guardrails",
+      "Memory",
       "Org settings",
     ])
   })
