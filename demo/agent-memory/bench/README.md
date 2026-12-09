@@ -49,6 +49,21 @@ Each `eval` writes the case-by-case detail to `results-<date>.json` (gitignored)
 
 Overhead: `python3 overhead.py rerank:0.9 15` alternates the same request with memory declined and with it.
 
+## Incident investigation
+
+`research_bench.py` compares investigating a fictional incident across a ticket, a log and a runbook with using
+its saved resolution. Use a test workspace with memory enabled and Alice and Bob's keys in `keys.env`.
+
+```bash
+cd demo/agent-memory/bench
+python3 research_bench.py --keys-file ../providers/keys.env --seed --pairs 8 --output results-research.json
+```
+
+`--seed` adds the incident summary if it is missing. Both arms use the same question and model. The memory arm
+times its memory search and uses the saved summary when it contains the cause, mitigation and recovery check.
+The research tools return local fixture records. The reported time includes the actual model turns and tool calls.
+Pairs alternate which arm goes first, and the report checks all three facts in each answer.
+
 ## Consolidation
 
 It imports the consolidator's prompt and guard from the gateway, so it runs from the repo root with `uv`:
