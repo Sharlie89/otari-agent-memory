@@ -14,6 +14,10 @@ SEALING_UNAVAILABLE = "Memory can't store anything right now. Try again later."
 MODEL_UNAVAILABLE = "Memory can't search or store right now. Try again later."
 RANKING_UNAVAILABLE = "Memory can't search right now. Try again later."
 BACKEND_UNAVAILABLE = "Memory can't answer right now. Try again later."
+BUDGET_EXCEEDED = (
+    "Memory's provider is not called while a budget that pays for it is used up. It answers again once the budget "
+    "resets or is raised."
+)
 NOT_SUPPORTED = "This workspace's memory does not support {capability}."
 GUARDRAIL_REFUSED = "Your organization's guardrails do not let memory keep that."
 FORGOTTEN = "That is something you asked memory to forget, so it is not kept again."
@@ -78,6 +82,16 @@ class MemoryUnavailableError(TenancyError):
 
     def __init__(self) -> None:
         super().__init__(BACKEND_UNAVAILABLE)
+
+
+class MemoryBudgetExceededError(TenancyError):
+    """A priced call to the workspace's memory provider was not made: a budget that would pay for it is used up."""
+
+    status_code = status.HTTP_403_FORBIDDEN
+    error_code = "budget_exceeded"
+
+    def __init__(self) -> None:
+        super().__init__(BUDGET_EXCEEDED)
 
 
 class MemoryNotSupportedError(TenancyValidationError):

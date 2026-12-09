@@ -24,6 +24,7 @@ from datetime import UTC, datetime
 
 from gateway.exceptions import TenancyError
 from gateway.exceptions.memory_exceptions import (
+    MemoryBudgetExceededError,
     MemoryEntryNotFoundError,
     MemoryForgottenError,
     MemoryGuardrailRefusedError,
@@ -52,6 +53,7 @@ from gateway.ports.memory_backend_port import (
 )
 from gateway.ports.memory_backend_resolver_port import MemoryBackendChooser, MemoryBackendResolver
 from gateway.services.memory._experiment import ActivityEvent, ExperimentArm
+from gateway.services.memory._provider_usage import MemoryBudgetExceededError as OverBudget
 from gateway.services.memory._service import MemoryCaller, MemoryInForce, MemoryOffer, MemoryService, require_write
 
 
@@ -71,7 +73,8 @@ class MemoryAccess:
     """Runs one caller's memory calls on the workspace's backend, after everything Otari decides itself.
 
     ``service`` reads the workspace's switches and checks what is written; ``backends`` answers which backend
-    keeps the workspace's memory.
+    keeps the workspace's memory; ``key_exempt`` says whether a key is exempt from budgets now, for an approval,
+    which runs on no key of its own.
     """
 
     def __init__(
@@ -79,10 +82,12 @@ class MemoryAccess:
         service: MemoryService,
         backends: MemoryBackendResolver,
         *,
+        key_exempt: Callable[[str], Awaitable[bool]],
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._service = service
         self._backends = backends
+        self._key_exempt = key_exempt
         self._now = now
 
     async def offer(self, caller: MemoryCaller, session_label: str | None = None) -> MemoryOffer:
@@ -238,14 +243,17 @@ class MemoryAccess:
         if matched and held.review_reason != "forgotten":
             await self._service.hold_again(workspace_id, proposal_id, "forgotten")
             return
+        api_key_id = held.provenance.api_key_id
         ctx = MemoryContext(
             organization_id=organization_id,
             workspace_id=workspace_id,
             member_id=held.provenance.author_user_id or user.id,
-            api_key_id=held.provenance.api_key_id,
+            api_key_id=api_key_id,
             session_id=held.provenance.session_id,
             model=held.provenance.model,
             can_write=True,
+            # The write is charged to the key that proposed it, so that key's exemption, as it stands now, holds.
+            budget_exempt=api_key_id is not None and await self._key_exempt(api_key_id),
         )
         write = MemoryWrite(
             text=held.text,
@@ -328,6 +336,7 @@ class MemoryAccess:
             can_write=caller.can_write and caller.key_may_write,
             manages_workspace=caller.is_manager,
             shares=in_force.workspace_scope,
+            budget_exempt=caller.budget_exempt,
         )
         return ctx, await _answered(self._backend_of(caller, ctx))
 
@@ -351,6 +360,8 @@ def _refusal(exc: MemoryBackendError) -> TenancyError:
         return MemoryEntryNotFoundError()
     if isinstance(exc, MemoryCapabilityError):
         return MemoryNotSupportedError(exc.capability.value)
+    if isinstance(exc, OverBudget):
+        return MemoryBudgetExceededError()
     logger.warning("The memory backend could not answer: %s", type(exc).__name__)
     return MemoryUnavailableError()
 

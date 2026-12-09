@@ -27,6 +27,7 @@ from gateway.ports.content_key_port import ContentKeyPort
 from gateway.ports.memory_backend_resolver_port import MemoryBackendChooser, MemoryBackendResolver
 from gateway.ports.memory_ranking_port import MemoryRankingPort
 from gateway.ports.model_provider_port import ModelProviderPort
+from gateway.repositories.api_keys import ApiKeyRepository
 from gateway.repositories.memory import MemoryRepositories
 from gateway.repositories.tenancy import OrganizationMemberRepository, WorkspaceMemberRepository, WorkspaceRepository
 from gateway.services.memory import (
@@ -210,7 +211,16 @@ def build_app_memory_service(uow: UnitOfWork, state: State) -> MemoryService:
 
 def _memory_access_on(uow: UnitOfWork, service: MemoryService, container: Container) -> MemoryAccess:
     """Otari's side of memory on ``uow``: ``service`` for the switches, and the backend the container resolves."""
-    return MemoryAccess(service, container.resolve(MemoryBackendResolver, None, uow=uow))
+    return MemoryAccess(
+        service, container.resolve(MemoryBackendResolver, None, uow=uow), key_exempt=partial(_key_exempt, uow)
+    )
+
+
+async def _key_exempt(uow: UnitOfWork, api_key_id: str) -> bool:
+    """Whether the key is exempt from budgets now; a key since deleted is not."""
+    async with uow:
+        key = await ApiKeyRepository(uow).get(api_key_id)
+    return key is not None and key.exclude_from_budget
 
 
 def get_memory_service(
@@ -275,6 +285,7 @@ async def memory_caller_for(
         can_write=organization_manager or workspace_role != "viewer",
         key_may_write=KeyScope.MEMORY_WRITE in api_key.scopes,
         api_key_id=api_key.id,
+        budget_exempt=api_key.exclude_from_budget,
         session_id=session_id[:255] if session_id else None,
         model=model[:255] if model else None,
     )

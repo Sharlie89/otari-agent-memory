@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import uuid
+from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, fields, replace
 from datetime import UTC, datetime
@@ -34,7 +35,7 @@ from gateway.models.budgets import (
 from gateway.models.money import to_usd
 from gateway.models.pricing import MAX_REPORTED_UNITS, ModelPricing
 from gateway.models.users import User
-from gateway.repositories.budgets import ApplicableCeiling, HeldAmounts
+from gateway.repositories.budgets import ApplicableCeiling, HeldAmounts, ScopedBudgetRepository
 from gateway.repositories.users_repository import get_active_user
 from gateway.services.budgets import _ledger as ledger
 from gateway.services.budgets._periods import budget_window
@@ -52,6 +53,8 @@ from gateway.services.budgets._scoped_enforcement import (
     get_provider_ceilings,
     get_scope_ceilings,
     roll_and_list_applicable,
+    roll_ended_windows,
+    scope_ids_for,
 )
 from gateway.services.budgets._scoped_enforcement import release as release_scoped
 from gateway.services.budgets._scoped_enforcement import reserve as reserve_scoped
@@ -105,6 +108,34 @@ async def _active_user_with_budget(db: AsyncSession, user_id: str) -> tuple[User
 
 
 async def _cas_reset_user_budget(db: AsyncSession, user: User, budget: Budget, now: datetime) -> User:
+    # Captured before the roll: rollback() expires ORM instances, so reading
+    # user.user_id in the error path would attempt sync IO in the async
+    # session (MissingGreenlet), masking the original commit error.
+    user_id_str = user.user_id
+    if await _roll_user_window(db, user, budget, now):
+        try:
+            await db.commit()
+        except SQLAlchemyError as e:
+            await db.rollback()
+            logger.error("Failed to commit CAS budget reset for user '%s': %s", user_id_str, e)
+            raise
+        refreshed = await get_active_user(db, user_id_str)
+        return refreshed or user
+
+    # Another request rolled the window first. Commit the empty transaction rather
+    # than roll it back: rollback() expires every instance in the session, and the
+    # caller goes on to read this user, its budget and the request's resolved
+    # prices. Refreshed, since the row now holds the other request's reset.
+    await db.commit()
+    await db.refresh(user)
+    return user
+
+
+async def _roll_user_window(db: AsyncSession, user: User, budget: Budget, now: datetime) -> bool:
+    """Start the user's next budget window if the current one ended by ``now``, and log it; whether this caller did.
+
+    Never commits, so a caller can roll the window in the transaction that goes on to spend in it.
+    """
     # Both cadences, through the one derivation. Reading only
     # ``budget_duration_sec`` here left a calendar-aligned budget with a null
     # next reset, and a null next reset never fires, so the row never refilled.
@@ -136,35 +167,18 @@ async def _cas_reset_user_budget(db: AsyncSession, user: User, budget: Budget, n
     )
 
     rowcount = getattr(result, "rowcount", 0)
-    if rowcount and rowcount > 0:
-        # Captured before commit: rollback() expires ORM instances, so reading
-        # user.user_id in the error path would attempt sync IO in the async
-        # session (MissingGreenlet), masking the original commit error.
-        user_id_str = user.user_id
-        reset_log = BudgetResetLog(
-            user_id=user_id_str,
+    if not rowcount or rowcount <= 0:
+        return False
+    db.add(
+        BudgetResetLog(
+            user_id=user.user_id,
             budget_id=budget.budget_id,
             previous_spend=user.spend,
             reset_at=now,
             next_reset_at=next_reset_at,
         )
-        db.add(reset_log)
-        try:
-            await db.commit()
-        except SQLAlchemyError as e:
-            await db.rollback()
-            logger.error("Failed to commit CAS budget reset for user '%s': %s", user_id_str, e)
-            raise
-        refreshed = await get_active_user(db, user_id_str)
-        return refreshed or user
-
-    # Another request rolled the window first. Commit the empty transaction rather
-    # than roll it back: rollback() expires every instance in the session, and the
-    # caller goes on to read this user, its budget and the request's resolved
-    # prices. Refreshed, since the row now holds the other request's reset.
-    await db.commit()
-    await db.refresh(user)
-    return user
+    )
+    return True
 
 
 async def get_budget_state(
@@ -1323,6 +1337,180 @@ async def record_external_spend(db: AsyncSession, user_id: str, cost: Decimal | 
     """
     handle = ReservationHandle(user_id=user_id, estimate=ZERO, reserved=False, strategy="disabled", scope_ceilings=())
     await reconcile_reservation(db, handle, cost)
+
+
+@dataclass(frozen=True)
+class SpentLeg:
+    """What an unreserved charge left one budget at: whether it is used up now, and until when it stays so.
+
+    ``until`` is when its window starts again, None for a budget with no period.
+    """
+
+    exhausted: bool
+    until: datetime | None = None
+
+
+async def record_unreserved_user_spend(db: AsyncSession, user_id: str, cost: Decimal, *, now: datetime) -> SpentLeg:
+    """Add an already-incurred ``cost`` to the user's spend, in the window it was spent in, without a hold.
+
+    The cost of a call made outside the reservation flow, such as a priced call to a memory provider, charged after
+    the fact as :func:`record_external_spend` charges a batch's: recorded, not gated, since the call already
+    happened. Unlike that one it rolls an ended window first, so a cost incurred after a reset lands in the new
+    window rather than being zeroed by the next request's reset, and it never commits, so the caller writes the
+    record of the cost in the same transaction.
+
+    Dollars only: there is no request or token to count, and nothing was held to release. A user with no row is
+    charged nothing.
+    """
+    found = await _active_user_with_budget(db, user_id)
+    if found is None:
+        return SpentLeg(exhausted=False)
+    user, budget = found
+    if budget is not None and user.next_budget_reset_at is not None and user.next_budget_reset_at <= now:
+        await _roll_user_window(db, user, budget, now)
+    spent = max(to_usd(cost), ZERO)
+    if spent:
+        await db.execute(
+            update(User)
+            .where(User.user_id == user_id, User.deleted_at.is_(None))
+            .values(spend=User.spend + spent)
+            .execution_options(synchronize_session=False)
+        )
+    if budget is None or budget.max_budget is None:
+        return SpentLeg(exhausted=False)
+    row = (
+        await db.execute(
+            select(User.spend, User.reserved, User.next_budget_reset_at).where(
+                User.user_id == user_id, User.deleted_at.is_(None)
+            )
+        )
+    ).one_or_none()
+    if row is None:
+        return SpentLeg(exhausted=False)
+    spend, reserved, next_reset_at = row
+    return SpentLeg(exhausted=(spend or ZERO) + (reserved or ZERO) >= budget.max_budget, until=next_reset_at)
+
+
+@dataclass(frozen=True)
+class UnreservedCharge:
+    """A cost to charge, and who caused it.
+
+    ``user_id`` is the billed user, None for a cost no member caused (one about a whole workspace), which then
+    falls on the workspace's and its organization's ceilings alone. ``api_key_id`` is the key that made the call.
+    """
+
+    workspace_id: uuid.UUID
+    user_id: str | None
+    api_key_id: str | None
+    cost: Decimal
+
+
+@dataclass(frozen=True)
+class ChargedSubject:
+    """Whether a budget one caller's charges went to is used up now, and until when it stays so at the latest.
+
+    ``until`` is the soonest window end among the used-up budgets, None where one of them has no period.
+    """
+
+    exhausted: bool
+    until: datetime | None = None
+
+
+_Subject = tuple[uuid.UUID, str | None, str | None]
+
+
+class UnreservedSpend:
+    """Charges costs already incurred outside the reservation flow to the budgets of whoever caused them.
+
+    A priced call to a memory provider Otari does not run is made before any budget knows its cost and holds
+    nothing, so it is charged after the fact, as a batch's results are (:func:`record_external_spend`). Unlike a
+    batch it knows who caused it, so it is charged to every budget a model request of that caller settles against:
+    the user's own, and the ceilings on the key, the member's memberships, the workspace and the organization. A
+    ceiling narrowed to one model provider is left out, since no model provider served it.
+
+    Dollars only, with no hold taken or released. Nothing here commits: the caller runs it in the transaction that
+    records the cost, so the record and the charge land together or not at all. Users are locked first and ceilings
+    last, each set in a fixed order, as every transaction that writes both does.
+    """
+
+    def __init__(self, db: AsyncSession) -> None:
+        self._db = db
+        self._ceilings = ScopedBudgetRepository(db)
+
+    async def charge(self, charges: Sequence[UnreservedCharge], *, now: datetime) -> dict[_Subject, ChargedSubject]:
+        """Charge every positive cost, and say for each caller ``(workspace, user, key)`` whether a budget is spent.
+
+        Never commits.
+        """
+        by_subject: dict[_Subject, Decimal] = defaultdict(lambda: ZERO)
+        for charge in charges:
+            if charge.cost > ZERO:
+                by_subject[(charge.workspace_id, charge.user_id, charge.api_key_id)] += charge.cost
+        if not by_subject:
+            return {}
+
+        # Every read first, so the writes below take their locks in one order.
+        applicable = {
+            subject: get_provider_ceilings(
+                await self._ceilings.list_applicable(
+                    await scope_ids_for(self._db, workspace_id=subject[0], owner=subject[1], api_key_id=subject[2])
+                ),
+                None,
+            )
+            for subject in by_subject
+        }
+
+        per_user: dict[str, Decimal] = defaultdict(lambda: ZERO)
+        for (_, user_id, _), cost in by_subject.items():
+            if user_id is not None:
+                per_user[user_id] += cost
+        users: dict[str, SpentLeg] = {}
+        for user_id in sorted(per_user):
+            users[user_id] = await record_unreserved_user_spend(self._db, user_id, per_user[user_id], now=now)
+
+        per_ceiling: dict[str, Decimal] = defaultdict(lambda: ZERO)
+        ceilings = {ceiling.scoped_budget_id: ceiling for found in applicable.values() for ceiling in found}
+        for subject, found in applicable.items():
+            for ceiling in found:
+                per_ceiling[ceiling.scoped_budget_id] += by_subject[subject]
+        ordered = sorted(per_ceiling)
+        # A window that ended is started again before the cost lands, so the cost counts in the window it was
+        # incurred in rather than in the one a request would zero next.
+        await roll_ended_windows(self._ceilings, [ceilings[budget_id] for budget_id in ordered], now)
+        for budget_id in ordered:
+            await self._ceilings.settle(
+                [budget_id],
+                spend=per_ceiling[budget_id],
+                held=ZERO,
+                tokens=0,
+                held_tokens=0,
+                requests=0,
+                held_requests=0,
+            )
+
+        spent_ceilings: dict[str, SpentLeg] = {}
+        for budget_id in ordered:
+            usage = await self._ceilings.get_usage(budget_id)
+            if usage is not None and usage.max_budget is not None:
+                spent_ceilings[budget_id] = SpentLeg(
+                    exhausted=usage.current_spend + usage.reserved_spend >= usage.max_budget, until=usage.period_end
+                )
+
+        outcome: dict[_Subject, ChargedSubject] = {}
+        for subject, found in applicable.items():
+            legs = [spent_ceilings[c.scoped_budget_id] for c in found if c.scoped_budget_id in spent_ceilings]
+            if subject[1] is not None and subject[1] in users:
+                legs.append(users[subject[1]])
+            outcome[subject] = _subject_outcome(legs)
+        return outcome
+
+
+def _subject_outcome(legs: Sequence[SpentLeg]) -> ChargedSubject:
+    spent = [leg for leg in legs if leg.exhausted]
+    if not spent:
+        return ChargedSubject(exhausted=False)
+    ends = [leg.until for leg in spent]
+    return ChargedSubject(exhausted=True, until=None if None in ends else min(end for end in ends if end is not None))
 
 
 async def refund_reservation(db: AsyncSession, handle: ReservationHandle) -> None:

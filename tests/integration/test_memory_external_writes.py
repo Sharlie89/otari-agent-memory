@@ -115,8 +115,14 @@ async def _service(memory: Memory, async_db: AsyncSession, workspace_id: uuid.UU
     return service
 
 
+async def _never_exempt(api_key_id: str) -> bool:
+    return False
+
+
 async def _access(memory: Memory, async_db: AsyncSession, tenants: Tenants, backend: _Backend) -> MemoryAccess:
-    return MemoryAccess(await _service(memory, async_db, tenants.workspace), _Resolver(backend))
+    return MemoryAccess(
+        await _service(memory, async_db, tenants.workspace), _Resolver(backend), key_exempt=_never_exempt
+    )
 
 
 async def _propose(access: MemoryAccess, caller: MemoryCaller, text: str, **arguments: Any) -> dict[str, Any]:
@@ -266,7 +272,9 @@ async def test_the_external_backend_over_the_wire_gets_writes_only_after_otari_c
     )
     backend = ExternalMemoryBackend(provider)
     assert MemoryCapability.REVIEW not in await backend.ensure_capabilities()
-    access = MemoryAccess(await _service(memory, async_db, tenants.workspace), _Resolver(backend))
+    access = MemoryAccess(
+        await _service(memory, async_db, tenants.workspace), _Resolver(backend), key_exempt=_never_exempt
+    )
     try:
         held = await _propose(access, tenants.alice, DEPLOY)
         own = await _propose(access, tenants.alice, "I prefer tabs", scope="member")
@@ -331,7 +339,9 @@ async def test_an_mcp_memory_server_gets_checked_writes_and_what_it_answers_is_r
         MemoryCapability.FEEDBACK,
         MemoryCapability.SEARCH_FILTERS,
     }
-    access = MemoryAccess(await _service(memory, async_db, tenants.workspace), _Resolver(backend))
+    access = MemoryAccess(
+        await _service(memory, async_db, tenants.workspace), _Resolver(backend), key_exempt=_never_exempt
+    )
     try:
         kept = await _propose(access, tenants.alice, DEPLOY)
         assert kept["state"] == "accepted"

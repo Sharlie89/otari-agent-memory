@@ -49,6 +49,7 @@ from gateway.schemas.memory import (
     MemoryProviderImpactPublic,
     MemoryProviderMoves,
     MemoryProviderOptionPublic,
+    MemoryProviderPricing,
     MemoryProviderPublic,
     MemoryProviderSettingFieldPublic,
     MemoryProvidersPublic,
@@ -88,6 +89,12 @@ from gateway.services.memory._provider_types import (
     ProviderSettingField,
     SettingValue,
 )
+from gateway.services.memory._provider_usage import (
+    MeteredMemoryBackend,
+    MeteredProvider,
+    ProviderCallMeter,
+    ProviderCallPricing,
+)
 from gateway.services.memory._service import MemoryService
 from gateway.services.secret_box import (
     SecretBoxUnavailableError,
@@ -115,12 +122,13 @@ class SelectedMemoryProvider:
     """The provider a workspace's memory runs on now, with what its backend needs to be built and called.
 
     ``config`` is the stored provider with its key decrypted, None for Otari's own memory and for a provider that
-    cannot serve. ``settings`` is what goes into ``MemoryContext.settings``.
+    cannot serve. ``settings`` is what goes into ``MemoryContext.settings``, and ``pricing`` what its calls cost.
     """
 
     effective: EffectiveMemoryProvider
     config: ExternalProviderConfig | None = None
     settings: Mapping[str, SettingValue | None] = dataclasses.field(default_factory=dict)
+    pricing: ProviderCallPricing = dataclasses.field(default_factory=ProviderCallPricing)
 
     @property
     def available(self) -> bool:
@@ -192,11 +200,12 @@ class MemoryBackendFactory:
     """Builds the backend a selection names: Otari's own through ``builtin``, a stored provider through its type.
 
     A stored provider's backend is built from what was stored, its declared capabilities included, so building one
-    makes no call to the provider.
+    makes no call to the provider. Where ``meter`` is given, every call to it is metered there, at its rate.
     """
 
-    def __init__(self, types: MemoryProviderTypes) -> None:
+    def __init__(self, types: MemoryProviderTypes, meter: ProviderCallMeter | None = None) -> None:
         self._types = types
+        self._meter = meter
 
     def build(self, selected: SelectedMemoryProvider, builtin: Callable[[], MemoryBackend]) -> MemoryBackend:
         """The backend to call for ``selected``; ``builtin`` builds Otari's own.
@@ -217,7 +226,12 @@ class MemoryBackendFactory:
         # Otari decides by this name which writes its own consolidator checks; another provider never takes it.
         if backend.name == MemoryService.BACKEND_NAME:
             raise MemoryProviderUnavailableError(effective.name, "reserved_name")
-        return _WithSettings(backend, settings)
+        configured = _WithSettings(backend, settings)
+        if self._meter is None:
+            return configured
+        config = selected.config
+        metered = MeteredProvider(config.provider_id, config.name, config.type, selected.pricing)
+        return MeteredMemoryBackend(configured, metered, self._meter)
 
 
 def _stored(row: MemoryProvider) -> StoredProvider:
@@ -339,6 +353,29 @@ def _checked_options(provider_type: MemoryProviderType, values: Mapping[str, Any
         return provider_type.options_of(values)
     except ValueError as exc:
         raise InvalidMemoryProviderError(str(exc)) from None
+
+
+def _checked_pricing(body: MemoryProviderPricing | None) -> ProviderCallPricing:
+    """What an operator sent as a provider's rate, checked; None or an empty one is no rate.
+
+    Raises:
+        InvalidMemoryProviderError: a rate out of bounds.
+    """
+    if body is None:
+        return ProviderCallPricing()
+    try:
+        return ProviderCallPricing.checked(body.per_call, body.per_operation)
+    except ValueError as exc:
+        raise InvalidMemoryProviderError(str(exc)) from None
+
+
+def _pricing_public(pricing: ProviderCallPricing) -> MemoryProviderPricing | None:
+    if not pricing.is_set:
+        return None
+    return MemoryProviderPricing(
+        per_call=None if pricing.per_call is None else float(pricing.per_call),
+        per_operation={operation: float(rate) for operation, rate in pricing.per_operation.items()},
+    )
 
 
 def _require_own_name(name: str) -> None:
@@ -475,7 +512,7 @@ class MemoryProviderService:
             options=stored.options or {},
         )
         settings = backend_settings(effective, self._types.get(stored.type), choice)
-        return SelectedMemoryProvider(effective, config, settings)
+        return SelectedMemoryProvider(effective, config, settings, ProviderCallPricing.from_stored(stored.call_pricing))
 
     async def check_switches(
         self,
@@ -524,6 +561,7 @@ class MemoryProviderService:
         if body.is_default and not body.enabled:
             raise InvalidMemoryProviderError("A provider that is off cannot be the default.")
         options = _checked_options(provider_type, body.options)
+        pricing = _checked_pricing(body.pricing)
         encrypted = self._encrypt(body.api_key)
         capabilities, checked_at, _ = await self._probe(
             provider_type,
@@ -547,6 +585,7 @@ class MemoryProviderService:
                 api_key_last4=_last4(body.api_key) if body.api_key is not None else None,
                 routing_locality=body.routing_locality,
                 options=options,
+                call_pricing=pricing.stored(),
                 enabled=body.enabled,
                 is_default=False,
                 capabilities=[capability.value for capability in _sorted_capabilities(capabilities)],
@@ -587,6 +626,7 @@ class MemoryProviderService:
             if provider_type is None:
                 raise InvalidMemoryProviderError("This build cannot check options for a provider of this type.")
             options = _checked_options(provider_type, patch.options)
+        pricing = _checked_pricing(patch.pricing) if "pricing" in patch.model_fields_set else None
         enabled = row.enabled if patch.enabled is None else patch.enabled
         is_default = row.is_default if patch.is_default is None else patch.is_default
         if is_default and not enabled and patch.is_default:
@@ -610,6 +650,8 @@ class MemoryProviderService:
                 row.name = patch.name.strip() or row.name
             row.api_base = api_base
             row.options = options
+            if pricing is not None:
+                row.call_pricing = pricing.stored()
             if not keeps_key:
                 row.encrypted_api_key = encrypted
                 row.api_key_last4 = _last4(new_key) if new_key is not None else None
@@ -882,6 +924,7 @@ class MemoryProviderService:
             capabilities=_sorted_capabilities(_capabilities(row.capabilities)),
             capabilities_checked_at=row.capabilities_checked_at,
             options=row.options,
+            pricing=_pricing_public(ProviderCallPricing.from_stored(row.call_pricing)),
             organizations=await self._repos.organizations.count_choosing(row.id),
             workspaces=await self._repos.settings.count_choosing(row.id),
             created_at=row.created_at,

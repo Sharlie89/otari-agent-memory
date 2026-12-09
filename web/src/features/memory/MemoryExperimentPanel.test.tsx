@@ -98,6 +98,7 @@ function report(overrides: Partial<MemoryExperiment> = {}): MemoryExperiment {
     provider_cost: null,
     memory_calls: {},
     memory_call_tokens_per_session: 120,
+    cost_includes_provider_calls: true,
     memory_call_cost_per_session: null,
     cost_includes_memory_calls: false,
     recalls: 10,

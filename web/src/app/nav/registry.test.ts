@@ -352,8 +352,12 @@ describe("nav registry", () => {
     // Views under one title, each gated on its own surface inside the page,
     // so neither adds a row.
     const sessions = NAV_ITEMS.find((item) => item.label === "Sessions")
-    expect(sessions?.views).toEqual(["/requests", "/router-savings"])
-    for (const view of ["/requests", "/router-savings"]) {
+    expect(sessions?.views).toEqual([
+      "/requests",
+      "/router-savings",
+      "/memory-usage",
+    ])
+    for (const view of ["/requests", "/router-savings", "/memory-usage"]) {
       expect(NAV_ITEMS.map((item) => item.to)).not.toContain(view)
       expect(railPathForPath(view)).toBe("/sessions")
     }
@@ -987,6 +991,7 @@ const WORKSPACE = [
   "/sessions",
   "/requests",
   "/router-savings",
+  "/memory-usage",
   "/people",
   "/rules",
   "/models",

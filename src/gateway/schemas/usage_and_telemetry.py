@@ -21,6 +21,7 @@ into a model that silently dropped an unrecognised key would delete data on the
 way out.
 """
 
+import uuid
 from collections.abc import Sequence
 from typing import Annotated, Any, Literal, TypedDict, get_args
 
@@ -28,6 +29,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from gateway.core.sql import utc_iso
 from gateway.core.usage import output_tokens_per_second
+from gateway.models.memory import MemoryProviderCallOutcome, MemoryProviderOperation
 from gateway.models.money import as_float
 from gateway.models.usage import SERVED_HERE_SLUG, StreamCutBy, UsageLog
 
@@ -552,3 +554,54 @@ class UsageGroupedSeries(BaseModel):
     group_by: SeriesGroupBy
     groups: list[UsageGroupRow]
     points: list[UsageGroupedSeriesPoint]
+
+
+class MemoryProviderCallCounts(BaseModel):
+    """Calls to memory providers Otari does not run, counted, timed and, where a provider has a rate, priced."""
+
+    calls: int
+    outcomes: dict[MemoryProviderCallOutcome, int] = Field(
+        description="Calls by what came of them: ok, pending or held (a write the provider kept, will decide, or "
+        "holds for review), not_found, unsupported (refused before it left), timeout, error, cancelled (the "
+        "caller stopped waiting, as automatic recall does once its time is up), or over_budget (not made, since a "
+        "budget that pays for it was used up)."
+    )
+    failures: int = Field(
+        description="Calls that reached no answer: unsupported, timeout, error, cancelled and over_budget."
+    )
+    mean_latency_ms: float | None
+    max_latency_ms: int | None
+    cost: float | None = Field(
+        description="USD of the priced calls, at the rate in force when each was made; null where none was priced. "
+        "Never estimated: a call with no rate adds nothing. Charged to the budgets of the key, member and workspace "
+        "that made each call, except a key's exempt from budgets."
+    )
+    priced_calls: int
+    unpriced_calls: int = Field(description="Calls the provider answered that had no rate to price them.")
+
+
+class MemoryProviderOperationUsage(MemoryProviderCallCounts):
+    """One operation's calls to one provider."""
+
+    operation: MemoryProviderOperation
+
+
+class MemoryProviderUsageRow(MemoryProviderCallCounts):
+    """One provider's calls, and each operation's."""
+
+    provider_id: uuid.UUID | None = Field(description="Null once the provider was removed; its name is kept.")
+    provider_name: str
+    provider_type: str
+    operations: list[MemoryProviderOperationUsage]
+
+
+class MemoryProviderUsage(BaseModel):
+    """What memory providers Otari does not run were asked in a window, for the workspaces the caller may read.
+
+    Otari's own memory makes no such calls: what it costs is its own model calls, on the usage rows.
+    """
+
+    start_date: str
+    end_date: str
+    totals: MemoryProviderCallCounts
+    providers: list[MemoryProviderUsageRow] = Field(description="Most called first.")

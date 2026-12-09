@@ -35,11 +35,11 @@ import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 import { useDeployment, useSurfaces } from "@/shared/hooks/useDeployment"
 
 /**
- * The pathless `_overview` layout over `/`, `/sessions`, `/requests` and
- * `/router-savings`.
+ * The pathless `_overview` layout over `/`, `/sessions`, `/requests`,
+ * `/router-savings` and `/memory-usage`.
  *
- * `/` is Home (`features/home/Home.tsx`, its index route), and the other three
- * are the views of Sessions under one title and tab row. A
+ * `/` is Home (`features/home/Home.tsx`, its index route), and the others are
+ * the views of Sessions under one title and tab row. A
  * caller with no organization gets the page that sends them to their
  * invitations instead.
  */
@@ -161,6 +161,7 @@ function FirstRequestGuide({ isOperator }: { isOperator: boolean }) {
 }
 
 const SAVINGS_PATH = "/router-savings"
+const MEMORY_USAGE_PATH = "/memory-usage"
 
 /**
  * A view of Sessions. `view` is what the shared filter bar reads the tab as;
@@ -188,6 +189,8 @@ const TABS: SessionsTab[] = [
   },
   // What the subagent router saved, over a window of its own.
   { path: SAVINGS_PATH, label: "Router savings", surface: "subagent_savings" },
+  // The calls memory made to providers Otari does not run, over a window of its own.
+  { path: MEMORY_USAGE_PATH, label: "Memory providers", surface: "memory" },
 ]
 
 const hasValue = (value: DashboardSearch[string]) =>

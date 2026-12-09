@@ -5,6 +5,7 @@
 """
 
 from gateway.repositories.usage_and_telemetry import ServedTraffic, UsageFilters, UsageScope
+from gateway.services.usage_and_telemetry._memory_provider_usage import MemoryProviderUsageWriter
 from gateway.services.usage_and_telemetry._memory_usage import MemoryUsageLedger, MemoryUsageMeter
 from gateway.services.usage_and_telemetry._service import UsageService
 from gateway.services.usage_and_telemetry._speed import OfferingSpeed
@@ -21,6 +22,7 @@ from gateway.services.usage_and_telemetry._window import (
 __all__ = [
     "MAX_SERIES_POINTS",
     "SERIES_TOP_N",
+    "MemoryProviderUsageWriter",
     "MemoryUsageLedger",
     "MemoryUsageMeter",
     "OfferingSpeed",
