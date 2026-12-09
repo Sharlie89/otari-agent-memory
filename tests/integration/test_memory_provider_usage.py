@@ -355,6 +355,38 @@ def test_an_exempt_key_records_the_cost_and_charges_nothing(
     ]
 
 
+@pytest.mark.parametrize("exempt", [True, False])
+def test_an_approved_write_is_charged_as_the_key_that_proposed_it_stands_now(
+    memory_client: TestClient,
+    served: _Served,
+    master_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+    exempt: bool,
+) -> None:
+    headers = _key(memory_client, master_key_header, db_session_factory)
+    user_id, key_id = _budgeted(db_session_factory, max_budget="10")
+    _connect(memory_client, master_key_header, pricing={"per_call": 0.25})
+    _switches(memory_client, db_session_factory, master_key_header, write_policy="review")
+    proposed = _call(memory_client, headers, "memory_propose", text=DEPLOY, kind="procedure")
+    assert proposed["structuredContent"]["state"] == "held"
+    # The key's exemption changes while the write waits; the approval reads it as it is then.
+    with db_session_factory() as session:
+        key = session.get(APIKey, key_id)
+        assert key is not None
+        key.exclude_from_budget = exempt
+        session.commit()
+    queue = f"{API_ROOT}/workspaces/{_workspace_id(db_session_factory)}/memory/review"
+    [held] = memory_client.get(queue, headers=master_key_header).json()["data"]
+
+    approved = memory_client.post(f"{queue}/{held['id']}/approve", headers=master_key_header)
+    _flush(memory_client)
+
+    assert approved.status_code == 204, approved.text
+    [added] = [row for row in _rows(db_session_factory) if row.operation == "add"]
+    assert (added.api_key_id, added.cost, added.counts_toward_budget) == (key_id, Decimal("0.25"), not exempt)
+    assert _spend(db_session_factory, user_id) == (Decimal(0) if exempt else Decimal("0.25"))
+
+
 def _charge(client: TestClient, call: ProviderCall) -> None:
     writer = cast(MemoryProviderUsageWriter, cast(FastAPI, client.app).state.memory_provider_usage)
     writer.record(call)

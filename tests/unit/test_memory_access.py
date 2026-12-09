@@ -2,7 +2,7 @@
 
 import json
 import uuid
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, date, datetime
@@ -196,9 +196,18 @@ HELD = uuid.uuid4()
 MARK = uuid.uuid4()
 
 
-def _wired(backend: _Backend, service: _Service) -> tuple[MemoryTools, MemoryAccess]:
+async def _never_exempt(api_key_id: str) -> bool:
+    return False
+
+
+def _wired(
+    backend: _Backend, service: _Service, *, key_exempt: Callable[[str], Awaitable[bool]] = _never_exempt
+) -> tuple[MemoryTools, MemoryAccess]:
     access = MemoryAccess(
-        cast(MemoryService, service), _Resolver(backend), now=lambda: datetime(2026, 11, 28, tzinfo=UTC)
+        cast(MemoryService, service),
+        _Resolver(backend),
+        key_exempt=key_exempt,
+        now=lambda: datetime(2026, 11, 28, tzinfo=UTC),
     )
     return MemoryTools(access), access
 
@@ -207,7 +216,10 @@ def _tools(backend: _Backend | None = None, **switches: Any) -> tuple[MemoryTool
     backend = backend or _Backend()
     resolver = _Resolver(backend)
     access = MemoryAccess(
-        cast(MemoryService, _Service(**switches)), resolver, now=lambda: datetime(2026, 11, 28, tzinfo=UTC)
+        cast(MemoryService, _Service(**switches)),
+        resolver,
+        key_exempt=_never_exempt,
+        now=lambda: datetime(2026, 11, 28, tzinfo=UTC),
     )
     return MemoryTools(access), backend, resolver
 
@@ -485,6 +497,43 @@ async def test_approving_a_held_write_hands_it_to_the_backend_as_its_author_wrot
     assert service.calls[-1] == ("settle_held", {"lift": []})
 
 
+@pytest.mark.parametrize("exempt", [True, False])
+async def test_an_approved_write_is_charged_as_the_key_that_proposed_it_stands_now(exempt: bool) -> None:
+    asked: list[str] = []
+
+    async def key_exempt(api_key_id: str) -> bool:
+        asked.append(api_key_id)
+        return exempt
+
+    backend, service = _Backend(), _Service()
+    service.held_proposal = _held("policy")
+    _, access = _wired(backend, service, key_exempt=key_exempt)
+
+    await access.approve(ADMIN, CALLER.workspace_id, HELD)
+
+    [(_, ctx, _)] = backend.calls
+    assert asked == ["key-1"]
+    assert ctx.budget_exempt is exempt
+
+
+async def test_an_approved_write_no_key_proposed_is_not_exempt() -> None:
+    asked: list[str] = []
+
+    async def key_exempt(api_key_id: str) -> bool:
+        asked.append(api_key_id)
+        return True
+
+    backend, service = _Backend(), _Service()
+    held = _held("policy")
+    service.held_proposal = replace(held, provenance=replace(held.provenance, api_key_id=None))
+    _, access = _wired(backend, service, key_exempt=key_exempt)
+
+    await access.approve(ADMIN, CALLER.workspace_id, HELD)
+
+    [(_, ctx, _)] = backend.calls
+    assert asked == [] and ctx.budget_exempt is False
+
+
 async def test_two_approvals_of_one_held_write_name_it_with_one_idempotency_key() -> None:
     backend, service = _Backend(), _Service()
     service.held_proposal = _held("policy")
@@ -584,7 +633,7 @@ async def test_automatic_recall_goes_on_without_memory_when_the_backend_fails(mo
     monkeypatch.setattr("gateway.services.memory._admission.create_unit_of_work", no_database)
     backend = _Backend()
     backend.raises = MemoryBackendError("timeout")
-    access = MemoryAccess(cast(MemoryService, _Service()), _Resolver(backend))
+    access = MemoryAccess(cast(MemoryService, _Service()), _Resolver(backend), key_exempt=_never_exempt)
 
     async def caller_for(api_key: Any, *, session_id: str | None, model: str | None) -> MemoryCaller:
         return CALLER
