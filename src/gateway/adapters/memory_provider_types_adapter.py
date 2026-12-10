@@ -18,7 +18,6 @@ connection's, opened with the operator's credential; who each call is for travel
 import hashlib
 import json
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
 from typing import Any
 
 import httpx
@@ -75,13 +74,17 @@ def _shared_client(*, public_only: bool = False) -> ClientFactory:
     return get
 
 
-@dataclass(frozen=True)
-class _Clients:
-    shared: ClientFactory
-    public_only: ClientFactory
+# The client a provider's calls go through, chosen by its config.
+ClientFor = Callable[[ExternalProviderConfig], httpx.AsyncClient]
 
-    def of(self, config: ExternalProviderConfig) -> httpx.AsyncClient:
-        return self.public_only() if config.public_only else self.shared()
+
+def _client_for(shared: ClientFactory, public_only: ClientFactory) -> ClientFor:
+    """``public_only`` for an organization's own provider, ``shared`` for the deployment's."""
+
+    def of(config: ExternalProviderConfig) -> httpx.AsyncClient:
+        return public_only() if config.public_only else shared()
+
+    return of
 
 
 def _check_mcp_options(values: Mapping[str, Any]) -> dict[str, Any]:
@@ -113,7 +116,7 @@ def _fingerprint(config: ExternalProviderConfig, settings: Mapping[str, Any]) ->
 
 
 def _builder(
-    provider_type: str, clients: _Clients
+    provider_type: str, client_for: ClientFor
 ) -> Callable[[ExternalProviderConfig, Mapping[str, object]], MemoryBackend]:
     own = _CONSTRUCTOR_SETTINGS.get(provider_type, frozenset())
     # The backend built for each stored provider, kept while what it was built from holds: only an mcp one's.
@@ -127,7 +130,7 @@ def _builder(
             **{name: value for name, value in settings.items() if name in own},
             **dict(config.options),
         }
-        shared = clients.of(config)
+        shared = client_for(config)
         fingerprint = _fingerprint(config, built_from)
         if provider_type == "mcp":
             found = kept.get(config.provider_id)
@@ -147,14 +150,14 @@ def _builder(
 
 
 def _prober(
-    provider_type: str, clients: _Clients
+    provider_type: str, client_for: ClientFor
 ) -> Callable[[ExternalProviderConfig], Awaitable[frozenset[MemoryCapability]]]:
     async def probe(config: ExternalProviderConfig) -> frozenset[MemoryCapability]:
         if config.api_base is None:
             raise MemoryBackendError(f"The {provider_type} memory provider has no address")
         try:
             backend = build_external_memory_backend(
-                provider_type, config.api_base, config.api_key, dict(config.options), client=clients.of(config)
+                provider_type, config.api_base, config.api_key, dict(config.options), client=client_for(config)
             )
         except ValueError as exc:
             raise MemoryBackendError(f"The {provider_type} memory provider could not be built") from exc
@@ -174,7 +177,7 @@ def external_memory_provider_types(
     A provider sends through ``client``, or an organization's own through ``public_client``; each is one the
     process shares by default.
     """
-    shared = _Clients(client or _shared_client(), public_client or _shared_client(public_only=True))
+    shared = _client_for(client or _shared_client(), public_client or _shared_client(public_only=True))
     return MemoryProviderTypes(
         [
             MemoryProviderType(
