@@ -36,6 +36,7 @@ from gateway.api.deps import (
 )
 from gateway.api.key_scopes import key_scope
 from gateway.api.routes.memory_providers import (
+    organization_owned_provider_router,
     organization_provider_router,
     provider_router,
     workspace_provider_router,
@@ -556,6 +557,7 @@ FEATURE = CoreFeature(
         organization_router,
         provider_router,
         organization_provider_router,
+        organization_owned_provider_router,
         workspace_provider_router,
         *((engine_router,) if config.memory_engine else ()),
     ),

@@ -5,7 +5,10 @@ settings for it, taking the capabilities the provider declared when it was last 
 makes no call. Its probe is the provider's own capability discovery, asked fresh on every connection test.
 
 Every backend sends through one ``httpx.AsyncClient`` the process shares, which never follows a redirect (the
-library sends nothing that way) and is never closed by a backend.
+library sends nothing that way) and is never closed by a backend. An organization's own provider
+(``ExternalProviderConfig.public_only``) sends through a second one whose transport resolves each request's host
+itself, refuses it unless every address is public, and dials the address it checked, so a name re-pointed after it
+was saved reaches nothing private.
 
 An ``mcp`` provider holds an MCP session, which costs two messages to open, so its backend is kept per stored
 provider while nothing it was built from changes, and every call through it reuses the session. The session is the
@@ -15,6 +18,7 @@ connection's, opened with the operator's credential; who each call is for travel
 import hashlib
 import json
 from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
@@ -28,6 +32,8 @@ from gateway.services.memory import (
     MemoryProviderTypes,
     ProviderSettingField,
 )
+from gateway.services.providers import OwnedEndpointTransport
+from gateway.services.web_retrieval_network import NoCookieJar
 
 # What a workspace may set for EverOS: how it searches, one of the methods its API takes.
 _EVEROS_SEARCH = ProviderSettingField(
@@ -48,17 +54,34 @@ _CHECK_ADDRESS = "https://options.check.invalid/mcp"
 ClientFactory = Callable[[], httpx.AsyncClient]
 
 
-def _shared_client() -> ClientFactory:
-    """One client for every memory provider call this process makes, opened on first use."""
+def _shared_client(*, public_only: bool = False) -> ClientFactory:
+    """One client for the memory provider calls this process makes, opened on first use.
+
+    ``public_only`` is the one an organization's own providers send through: pinned to public addresses, and
+    keeping no cookie, since one client serves every organization's.
+    """
     client: httpx.AsyncClient | None = None
 
     def get() -> httpx.AsyncClient:
         nonlocal client
         if client is None or client.is_closed:
-            client = httpx.AsyncClient(follow_redirects=False)
+            client = (
+                httpx.AsyncClient(transport=OwnedEndpointTransport(), follow_redirects=False, cookies=NoCookieJar())
+                if public_only
+                else httpx.AsyncClient(follow_redirects=False)
+            )
         return client
 
     return get
+
+
+@dataclass(frozen=True)
+class _Clients:
+    shared: ClientFactory
+    public_only: ClientFactory
+
+    def of(self, config: ExternalProviderConfig) -> httpx.AsyncClient:
+        return self.public_only() if config.public_only else self.shared()
 
 
 def _check_mcp_options(values: Mapping[str, Any]) -> dict[str, Any]:
@@ -90,7 +113,7 @@ def _fingerprint(config: ExternalProviderConfig, settings: Mapping[str, Any]) ->
 
 
 def _builder(
-    provider_type: str, client: ClientFactory
+    provider_type: str, clients: _Clients
 ) -> Callable[[ExternalProviderConfig, Mapping[str, object]], MemoryBackend]:
     own = _CONSTRUCTOR_SETTINGS.get(provider_type, frozenset())
     # The backend built for each stored provider, kept while what it was built from holds: only an mcp one's.
@@ -104,7 +127,7 @@ def _builder(
             **{name: value for name, value in settings.items() if name in own},
             **dict(config.options),
         }
-        shared = client()
+        shared = clients.of(config)
         fingerprint = _fingerprint(config, built_from)
         if provider_type == "mcp":
             found = kept.get(config.provider_id)
@@ -124,14 +147,14 @@ def _builder(
 
 
 def _prober(
-    provider_type: str, client: ClientFactory
+    provider_type: str, clients: _Clients
 ) -> Callable[[ExternalProviderConfig], Awaitable[frozenset[MemoryCapability]]]:
     async def probe(config: ExternalProviderConfig) -> frozenset[MemoryCapability]:
         if config.api_base is None:
             raise MemoryBackendError(f"The {provider_type} memory provider has no address")
         try:
             backend = build_external_memory_backend(
-                provider_type, config.api_base, config.api_key, dict(config.options), client=client()
+                provider_type, config.api_base, config.api_key, dict(config.options), client=clients.of(config)
             )
         except ValueError as exc:
             raise MemoryBackendError(f"The {provider_type} memory provider could not be built") from exc
@@ -143,9 +166,15 @@ def _prober(
     return probe
 
 
-def external_memory_provider_types(client: ClientFactory | None = None) -> MemoryProviderTypes:
-    """The registry of the provider types this build connects, sending through ``client`` (one shared by default)."""
-    shared = client or _shared_client()
+def external_memory_provider_types(
+    client: ClientFactory | None = None, public_client: ClientFactory | None = None
+) -> MemoryProviderTypes:
+    """The registry of the provider types this build connects.
+
+    A provider sends through ``client``, or an organization's own through ``public_client``; each is one the
+    process shares by default.
+    """
+    shared = _Clients(client or _shared_client(), public_client or _shared_client(public_only=True))
     return MemoryProviderTypes(
         [
             MemoryProviderType(

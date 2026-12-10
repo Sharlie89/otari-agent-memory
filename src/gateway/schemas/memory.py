@@ -531,7 +531,8 @@ class MemoryProviderPricing(BaseModel):
 
 
 class MemoryProviderPublic(BaseModel):
-    """A memory provider the deployment connected. Its key is never returned, only its last four characters."""
+    """A memory provider the deployment, or one organization, connected. Its key is never returned, only its last
+    four characters."""
 
     id: uuid.UUID
     name: str
@@ -554,7 +555,7 @@ class MemoryProviderPublic(BaseModel):
         "Never a credential: the key is the one secret a provider keeps."
     )
     pricing: MemoryProviderPricing | None = Field(
-        description="What one call costs, where the operator set a rate; null where calls are counted, not priced."
+        description="What one call costs, where its owner set a rate; null where calls are counted, not priced."
     )
     organizations: int = Field(description="Organizations that chose it.")
     workspaces: int = Field(description="Workspaces that chose it.")
@@ -569,7 +570,7 @@ class MemoryProvidersPublic(BaseModel):
     types: list[MemoryProviderTypePublic]
 
 
-class MemoryProviderCreate(BaseModel):
+class OrganizationOwnedMemoryProviderCreate(BaseModel):
     """Connect a memory provider. Its capabilities are asked of it, not declared here."""
 
     model_config = ConfigDict(extra="forbid")
@@ -589,13 +590,6 @@ class MemoryProviderCreate(BaseModel):
         default=None, description="What one call costs; null counts and times its calls without pricing them."
     )
     enabled: bool = True
-    is_default: bool = Field(default=False, description="Make it what every inheriting organization uses.")
-    moves: MemoryProviderMoves | None = Field(
-        default=None,
-        description="Confirms a change that moves workspaces to another memory provider: all moves every one; "
-        "keep_existing moves only those holding no memory yet and pins the others to the provider they use now. "
-        "Required, after previewing the impact, whenever the change moves any; ignored otherwise.",
-    )
 
     @field_validator("name")
     @classmethod
@@ -608,7 +602,19 @@ class MemoryProviderCreate(BaseModel):
     _options = field_validator("options")(_bounded_options)
 
 
-class MemoryProviderUpdate(BaseModel):
+class MemoryProviderCreate(OrganizationOwnedMemoryProviderCreate):
+    """Connect a memory provider for the deployment. Its capabilities are asked of it, not declared here."""
+
+    is_default: bool = Field(default=False, description="Make it what every inheriting organization uses.")
+    moves: MemoryProviderMoves | None = Field(
+        default=None,
+        description="Confirms a change that moves workspaces to another memory provider: all moves every one; "
+        "keep_existing moves only those holding no memory yet and pins the others to the provider they use now. "
+        "Required, after previewing the impact, whenever the change moves any; ignored otherwise.",
+    )
+
+
+class OrganizationOwnedMemoryProviderUpdate(BaseModel):
     """Change a memory provider. An omitted field keeps its value, the key included unless the address changes."""
 
     model_config = ConfigDict(extra="forbid")
@@ -626,12 +632,34 @@ class MemoryProviderUpdate(BaseModel):
         default=None, description="Replace what one call costs; null removes the rate, so calls are no longer priced."
     )
     enabled: bool | None = None
+
+
+class MemoryProviderUpdate(OrganizationOwnedMemoryProviderUpdate):
+    """Change one of the deployment's memory providers. An omitted field keeps its value, the key included unless
+    the address changes."""
+
     is_default: bool | None = None
     moves: MemoryProviderMoves | None = Field(
         default=None,
         description="Confirms a change that moves workspaces to another memory provider: all moves every one; "
         "keep_existing moves only those holding no memory yet and pins the others to the provider they use now. "
         "Required, after previewing the impact, whenever the change moves any; ignored otherwise.",
+    )
+
+
+class OrganizationOwnedMemoryProvidersPublic(BaseModel):
+    """The memory providers an organization connected itself, oldest first, and whether it may connect more."""
+
+    data: list[MemoryProviderPublic] = Field(
+        description="Only it and its workspaces see these; is_default is always false."
+    )
+    types: list[MemoryProviderTypePublic]
+    allowed: bool = Field(
+        description="Whether the deployment lets organizations connect providers of their own. Off, those already "
+        "connected stay listed and serve nothing."
+    )
+    private_hosts_allowed: bool = Field(
+        description="Whether an address may be private, loopback or link-local; otherwise it must be public."
     )
 
 
@@ -672,6 +700,9 @@ class MemoryProviderOptionPublic(BaseModel):
     routing_locality: MemoryProviderLocality | None
     capabilities: list[MemoryCapability]
     allowed: bool
+    organization_owned: bool = Field(
+        default=False, description="Connected by the organization itself rather than the deployment."
+    )
 
 
 class OrganizationMemoryProviderPublic(BaseModel):

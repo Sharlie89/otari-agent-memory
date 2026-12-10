@@ -17055,7 +17055,7 @@
       },
       "MemoryProviderCreate": {
         "additionalProperties": false,
-        "description": "Connect a memory provider. Its capabilities are asked of it, not declared here.",
+        "description": "Connect a memory provider for the deployment. Its capabilities are asked of it, not declared here.",
         "properties": {
           "api_base": {
             "anyOf": [
@@ -17433,6 +17433,12 @@
             "title": "Name",
             "type": "string"
           },
+          "organization_owned": {
+            "default": false,
+            "description": "Connected by the organization itself rather than the deployment.",
+            "title": "Organization Owned",
+            "type": "boolean"
+          },
           "provider_id": {
             "anyOf": [
               {
@@ -17530,7 +17536,7 @@
         "type": "object"
       },
       "MemoryProviderPublic": {
-        "description": "A memory provider the deployment connected. Its key is never returned, only its last four characters.",
+        "description": "A memory provider the deployment, or one organization, connected. Its key is never returned, only its last\nfour characters.",
         "properties": {
           "api_base": {
             "anyOf": [
@@ -17630,7 +17636,7 @@
                 "type": "null"
               }
             ],
-            "description": "What one call costs, where the operator set a rate; null where calls are counted, not priced."
+            "description": "What one call costs, where its owner set a rate; null where calls are counted, not priced."
           },
           "routing_locality": {
             "description": "Where it keeps what it is given, as the operator declared it: local, private or cloud.",
@@ -17866,7 +17872,7 @@
       },
       "MemoryProviderUpdate": {
         "additionalProperties": false,
-        "description": "Change a memory provider. An omitted field keeps its value, the key included unless the address changes.",
+        "description": "Change one of the deployment's memory providers. An omitted field keeps its value, the key included unless\nthe address changes.",
         "properties": {
           "api_base": {
             "anyOf": [
@@ -22887,6 +22893,241 @@
           "count"
         ],
         "title": "OrganizationModelPricingsPublic",
+        "type": "object"
+      },
+      "OrganizationOwnedMemoryProviderCreate": {
+        "additionalProperties": false,
+        "description": "Connect a memory provider. Its capabilities are asked of it, not declared here.",
+        "properties": {
+          "api_base": {
+            "anyOf": [
+              {
+                "maxLength": 1024,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Api Base"
+          },
+          "api_key": {
+            "anyOf": [
+              {
+                "maxLength": 4096,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Api Key"
+          },
+          "enabled": {
+            "default": true,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "name": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "options": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What its type takes beyond the address and key, checked by the type; see each type's takes_options. Not secret: stored as written and returned by the list. A key goes in api_key, never in a mapping constant.",
+            "title": "Options"
+          },
+          "pricing": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MemoryProviderPricing"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What one call costs; null counts and times its calls without pricing them."
+          },
+          "routing_locality": {
+            "enum": [
+              "local",
+              "private",
+              "cloud"
+            ],
+            "title": "Routing Locality",
+            "type": "string"
+          },
+          "type": {
+            "maxLength": 32,
+            "minLength": 1,
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "type",
+          "routing_locality"
+        ],
+        "title": "OrganizationOwnedMemoryProviderCreate",
+        "type": "object"
+      },
+      "OrganizationOwnedMemoryProviderUpdate": {
+        "additionalProperties": false,
+        "description": "Change a memory provider. An omitted field keeps its value, the key included unless the address changes.",
+        "properties": {
+          "api_base": {
+            "anyOf": [
+              {
+                "maxLength": 1024,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Api Base"
+          },
+          "api_key": {
+            "anyOf": [
+              {
+                "maxLength": 4096,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Api Key"
+          },
+          "clear_api_key": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Remove the stored key.",
+            "title": "Clear Api Key"
+          },
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "options": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Replace its options; null removes them. Changing them asks it again what it can do.",
+            "title": "Options"
+          },
+          "pricing": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MemoryProviderPricing"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Replace what one call costs; null removes the rate, so calls are no longer priced."
+          },
+          "routing_locality": {
+            "anyOf": [
+              {
+                "enum": [
+                  "local",
+                  "private",
+                  "cloud"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Routing Locality"
+          }
+        },
+        "title": "OrganizationOwnedMemoryProviderUpdate",
+        "type": "object"
+      },
+      "OrganizationOwnedMemoryProvidersPublic": {
+        "description": "The memory providers an organization connected itself, oldest first, and whether it may connect more.",
+        "properties": {
+          "allowed": {
+            "description": "Whether the deployment lets organizations connect providers of their own. Off, those already connected stay listed and serve nothing.",
+            "title": "Allowed",
+            "type": "boolean"
+          },
+          "data": {
+            "description": "Only it and its workspaces see these; is_default is always false.",
+            "items": {
+              "$ref": "#/components/schemas/MemoryProviderPublic"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "private_hosts_allowed": {
+            "description": "Whether an address may be private, loopback or link-local; otherwise it must be public.",
+            "title": "Private Hosts Allowed",
+            "type": "boolean"
+          },
+          "types": {
+            "items": {
+              "$ref": "#/components/schemas/MemoryProviderTypePublic"
+            },
+            "title": "Types",
+            "type": "array"
+          }
+        },
+        "required": [
+          "data",
+          "types",
+          "allowed",
+          "private_hosts_allowed"
+        ],
+        "title": "OrganizationOwnedMemoryProvidersPublic",
         "type": "object"
       },
       "OrganizationPublic": {
@@ -52568,6 +52809,254 @@
           }
         ],
         "summary": "Preview Organization Memory Provider",
+        "tags": [
+          "memory"
+        ]
+      }
+    },
+    "/api/v1/organizations/me/memory/providers": {
+      "get": {
+        "description": "List the memory providers the caller's organization connected itself. Owners and admins.\n\nSays too whether the deployment lets it connect more, and whether an address may be private.",
+        "operationId": "memory-list_organization_owned_memory_providers",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrganizationOwnedMemoryProvidersPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "List Organization Owned Memory Providers",
+        "tags": [
+          "memory"
+        ]
+      },
+      "post": {
+        "description": "Connect a memory provider only the caller's organization and its workspaces see, and ask it what it can do.\n\nIts address must reach public addresses only, unless the operator allows private hosts. Choosing it is a\nseparate step, on the organization's or a workspace's provider. A rate it is given prices its calls and\ncharges the organization's budgets.",
+        "operationId": "memory-create_organization_owned_memory_provider",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OrganizationOwnedMemoryProviderCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryProviderPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "description": "The deployment does not let organizations connect memory providers of their own."
+          },
+          "409": {
+            "description": "The organization, or the deployment, already has a provider of that name."
+          },
+          "422": {
+            "description": "The provider could not work, or its address is not public."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Create Organization Owned Memory Provider",
+        "tags": [
+          "memory"
+        ]
+      }
+    },
+    "/api/v1/organizations/me/memory/providers/{provider_id}": {
+      "delete": {
+        "description": "Remove a memory provider the caller's organization connected, and its key, once nobody chose it.\n\nAllowed while the deployment does not let organizations connect their own, so a key can always be taken back.",
+        "operationId": "memory-delete_organization_owned_memory_provider",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Provider Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "The organization connected no provider with this id."
+          },
+          "409": {
+            "description": "The organization or one of its workspaces chose it."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Delete Organization Owned Memory Provider",
+        "tags": [
+          "memory"
+        ]
+      },
+      "patch": {
+        "description": "Change, or switch off, a memory provider the caller's organization connected.\n\nAn omitted field keeps its stored value, the key included while the address stays the same. Switching it off\nleaves the workspaces that use it with no memory until they choose another; nothing moves.",
+        "operationId": "memory-update_organization_owned_memory_provider",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Provider Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OrganizationOwnedMemoryProviderUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryProviderPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "description": "The deployment does not let organizations connect memory providers of their own."
+          },
+          "404": {
+            "description": "The organization connected no provider with this id."
+          },
+          "409": {
+            "description": "The organization, or the deployment, already has a provider of that name."
+          },
+          "422": {
+            "description": "The provider could not work, or its address is not public."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Update Organization Owned Memory Provider",
+        "tags": [
+          "memory"
+        ]
+      }
+    },
+    "/api/v1/organizations/me/memory/providers/{provider_id}/test": {
+      "post": {
+        "description": "Ask a memory provider the caller's organization connected what it can do, and store what it declares.",
+        "operationId": "memory-test_organization_owned_memory_provider",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Provider Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryProviderTestPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "description": "The deployment does not let organizations connect memory providers of their own."
+          },
+          "404": {
+            "description": "The organization connected no provider with this id."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Test Organization Owned Memory Provider",
         "tags": [
           "memory"
         ]

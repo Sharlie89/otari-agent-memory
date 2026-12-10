@@ -4,7 +4,10 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { OrganizationMemoryPage } from "@/features/memory/OrganizationMemoryPage"
 import { API_ROOT } from "@/shared/api/client"
-import { organizationMemoryProvider } from "@/tests/memoryProviders"
+import {
+  organizationMemoryProvider,
+  organizationOwnedMemoryProviders,
+} from "@/tests/memoryProviders"
 
 function jsonResponse(body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -18,7 +21,7 @@ afterEach(() => {
 })
 
 describe("OrganizationMemoryPage", () => {
-  it("holds the organization's memory switch and its provider", async () => {
+  it("holds the organization's memory switch, its provider and its own providers", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = String(input)
       if (url === `${API_ROOT}/organizations/me/memory`) {
@@ -27,6 +30,9 @@ describe("OrganizationMemoryPage", () => {
           deployment_enabled: true,
           enabled: true,
         })
+      }
+      if (url === `${API_ROOT}/organizations/me/memory/providers`) {
+        return jsonResponse(organizationOwnedMemoryProviders())
       }
       expect(url).toBe(`${API_ROOT}/organizations/me/memory/provider`)
       return jsonResponse(organizationMemoryProvider())
@@ -48,6 +54,9 @@ describe("OrganizationMemoryPage", () => {
     ).toBeInTheDocument()
     expect(
       await screen.findByRole("switch", { name: "Let workspaces choose" }),
+    ).toBeInTheDocument()
+    expect(
+      await screen.findByRole("heading", { name: /Your providers/ }),
     ).toBeInTheDocument()
   })
 })

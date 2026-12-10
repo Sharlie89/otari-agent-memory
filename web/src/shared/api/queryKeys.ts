@@ -31,9 +31,11 @@ export const TOOL_SETTINGS = "tool-settings"
 export const TOOLS = "tools"
 // The caller's organization's memory switch. A workspace's own sits under its WORKSPACES key.
 export const ORGANIZATION_MEMORY = "organization-memory"
-// The memory providers the operator connected, and the organization's choice among them.
-// A workspace's own choice sits under its WORKSPACES key.
+// The memory providers the operator connected, the ones the organization connected
+// itself, and the organization's choice among them. A workspace's own choice sits
+// under its WORKSPACES key.
 export const MEMORY_PROVIDERS = "memory-providers"
+export const ORGANIZATION_MEMORY_PROVIDERS = "organization-memory-providers"
 export const ORGANIZATION_MEMORY_PROVIDER = "organization-memory-provider"
 export const SEARCH_TOOLS = "search-tools"
 export const SEARCH_PROVIDERS = "search-providers"

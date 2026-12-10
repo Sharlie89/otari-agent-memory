@@ -28,6 +28,7 @@ from gateway.services.memory._provider_resolution import (
 from gateway.services.memory._provider_service import (
     MemoryBackendFactory,
     MemoryProviderService,
+    OrganizationProviderPolicy,
     SelectedMemoryProvider,
 )
 from gateway.services.memory._provider_types import (
@@ -77,6 +78,7 @@ __all__ = [
     "ExternalProviderConfig",
     "MemoryBackendFactory",
     "MemoryProviderService",
+    "OrganizationProviderPolicy",
     "MemoryProviderType",
     "MemoryProviderTypes",
     "OrganizationProviderChoice",

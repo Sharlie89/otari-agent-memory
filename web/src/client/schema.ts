@@ -4638,6 +4638,85 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/organizations/me/memory/providers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Organization Owned Memory Providers
+         * @description List the memory providers the caller's organization connected itself. Owners and admins.
+         *
+         *     Says too whether the deployment lets it connect more, and whether an address may be private.
+         */
+        get: operations["memory-list_organization_owned_memory_providers"];
+        put?: never;
+        /**
+         * Create Organization Owned Memory Provider
+         * @description Connect a memory provider only the caller's organization and its workspaces see, and ask it what it can do.
+         *
+         *     Its address must reach public addresses only, unless the operator allows private hosts. Choosing it is a
+         *     separate step, on the organization's or a workspace's provider. A rate it is given prices its calls and
+         *     charges the organization's budgets.
+         */
+        post: operations["memory-create_organization_owned_memory_provider"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/me/memory/providers/{provider_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete Organization Owned Memory Provider
+         * @description Remove a memory provider the caller's organization connected, and its key, once nobody chose it.
+         *
+         *     Allowed while the deployment does not let organizations connect their own, so a key can always be taken back.
+         */
+        delete: operations["memory-delete_organization_owned_memory_provider"];
+        options?: never;
+        head?: never;
+        /**
+         * Update Organization Owned Memory Provider
+         * @description Change, or switch off, a memory provider the caller's organization connected.
+         *
+         *     An omitted field keeps its stored value, the key included while the address stays the same. Switching it off
+         *     leaves the workspaces that use it with no memory until they choose another; nothing moves.
+         */
+        patch: operations["memory-update_organization_owned_memory_provider"];
+        trace?: never;
+    };
+    "/api/v1/organizations/me/memory/providers/{provider_id}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Test Organization Owned Memory Provider
+         * @description Ask a memory provider the caller's organization connected what it can do, and store what it declares.
+         */
+        post: operations["memory-test_organization_owned_memory_provider"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/organizations/me/model-overrides/{selector}": {
         parameters: {
             query?: never;
@@ -17904,7 +17983,7 @@ export interface components {
         };
         /**
          * MemoryProviderCreate
-         * @description Connect a memory provider. Its capabilities are asked of it, not declared here.
+         * @description Connect a memory provider for the deployment. Its capabilities are asked of it, not declared here.
          */
         MemoryProviderCreate: {
             /** Api Base */
@@ -18081,6 +18160,12 @@ export interface components {
             kind: "builtin" | "external";
             /** Name */
             name: string;
+            /**
+             * Organization Owned
+             * @description Connected by the organization itself rather than the deployment.
+             * @default false
+             */
+            organization_owned: boolean;
             /** Provider Id */
             provider_id: string | null;
             /** Routing Locality */
@@ -18111,7 +18196,8 @@ export interface components {
         };
         /**
          * MemoryProviderPublic
-         * @description A memory provider the deployment connected. Its key is never returned, only its last four characters.
+         * @description A memory provider the deployment, or one organization, connected. Its key is never returned, only its last
+         *     four characters.
          */
         MemoryProviderPublic: {
             /**
@@ -18164,7 +18250,7 @@ export interface components {
              * @description Organizations that chose it.
              */
             organizations: number;
-            /** @description What one call costs, where the operator set a rate; null where calls are counted, not priced. */
+            /** @description What one call costs, where its owner set a rate; null where calls are counted, not priced. */
             pricing: components["schemas"]["MemoryProviderPricing"] | null;
             /**
              * Routing Locality
@@ -18266,7 +18352,8 @@ export interface components {
         };
         /**
          * MemoryProviderUpdate
-         * @description Change a memory provider. An omitted field keeps its value, the key included unless the address changes.
+         * @description Change one of the deployment's memory providers. An omitted field keeps its value, the key included unless
+         *     the address changes.
          */
         MemoryProviderUpdate: {
             /** Api Base */
@@ -20574,6 +20661,92 @@ export interface components {
             count: number;
             /** Data */
             data: components["schemas"]["OrganizationModelPricingPublic"][];
+        };
+        /**
+         * OrganizationOwnedMemoryProviderCreate
+         * @description Connect a memory provider. Its capabilities are asked of it, not declared here.
+         */
+        OrganizationOwnedMemoryProviderCreate: {
+            /** Api Base */
+            api_base?: string | null;
+            /** Api Key */
+            api_key?: string | null;
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled: boolean;
+            /** Name */
+            name: string;
+            /**
+             * Options
+             * @description What its type takes beyond the address and key, checked by the type; see each type's takes_options. Not secret: stored as written and returned by the list. A key goes in api_key, never in a mapping constant.
+             */
+            options?: {
+                [key: string]: unknown;
+            } | null;
+            /** @description What one call costs; null counts and times its calls without pricing them. */
+            pricing?: components["schemas"]["MemoryProviderPricing"] | null;
+            /**
+             * Routing Locality
+             * @enum {string}
+             */
+            routing_locality: "local" | "private" | "cloud";
+            /** Type */
+            type: string;
+        };
+        /**
+         * OrganizationOwnedMemoryProviderUpdate
+         * @description Change a memory provider. An omitted field keeps its value, the key included unless the address changes.
+         */
+        OrganizationOwnedMemoryProviderUpdate: {
+            /** Api Base */
+            api_base?: string | null;
+            /** Api Key */
+            api_key?: string | null;
+            /**
+             * Clear Api Key
+             * @description Remove the stored key.
+             */
+            clear_api_key?: boolean | null;
+            /** Enabled */
+            enabled?: boolean | null;
+            /** Name */
+            name?: string | null;
+            /**
+             * Options
+             * @description Replace its options; null removes them. Changing them asks it again what it can do.
+             */
+            options?: {
+                [key: string]: unknown;
+            } | null;
+            /** @description Replace what one call costs; null removes the rate, so calls are no longer priced. */
+            pricing?: components["schemas"]["MemoryProviderPricing"] | null;
+            /** Routing Locality */
+            routing_locality?: ("local" | "private" | "cloud") | null;
+        };
+        /**
+         * OrganizationOwnedMemoryProvidersPublic
+         * @description The memory providers an organization connected itself, oldest first, and whether it may connect more.
+         */
+        OrganizationOwnedMemoryProvidersPublic: {
+            /**
+             * Allowed
+             * @description Whether the deployment lets organizations connect providers of their own. Off, those already connected stay listed and serve nothing.
+             */
+            allowed: boolean;
+            /**
+             * Data
+             * @description Only it and its workspaces see these; is_default is always false.
+             */
+            data: components["schemas"]["MemoryProviderPublic"][];
+            /**
+             * Private Hosts Allowed
+             * @description Whether an address may be private, loopback or link-local; otherwise it must be public.
+             */
+            private_hosts_allowed: boolean;
+            /** Types */
+            types: components["schemas"]["MemoryProviderTypePublic"][];
         };
         /** OrganizationPublic */
         OrganizationPublic: {
@@ -35197,6 +35370,213 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    "memory-list_organization_owned_memory_providers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrganizationOwnedMemoryProvidersPublic"];
+                };
+            };
+        };
+    };
+    "memory-create_organization_owned_memory_provider": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OrganizationOwnedMemoryProviderCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryProviderPublic"];
+                };
+            };
+            /** @description The deployment does not let organizations connect memory providers of their own. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The organization, or the deployment, already has a provider of that name. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The provider could not work, or its address is not public. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    "memory-delete_organization_owned_memory_provider": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                provider_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The organization connected no provider with this id. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The organization or one of its workspaces chose it. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "memory-update_organization_owned_memory_provider": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                provider_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OrganizationOwnedMemoryProviderUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryProviderPublic"];
+                };
+            };
+            /** @description The deployment does not let organizations connect memory providers of their own. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The organization connected no provider with this id. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The organization, or the deployment, already has a provider of that name. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The provider could not work, or its address is not public. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    "memory-test_organization_owned_memory_provider": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                provider_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryProviderTestPublic"];
+                };
+            };
+            /** @description The deployment does not let organizations connect memory providers of their own. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The organization connected no provider with this id. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
             };
         };
     };

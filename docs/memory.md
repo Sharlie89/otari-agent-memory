@@ -721,11 +721,12 @@ off the request path, so automatic recall never waits on its own metering. A
 gateway that stops writes what it has queued first; one that cannot reach its
 database drops the batch and logs it, as the usage log writer does.
 
-- **Money only at a rate the operator sets.** On **Memory providers**, a
+- **Money only at a rate its owner sets.** On **Memory providers**, a
   provider takes a **Price per call** and, for operations it prices apart, a
   **Price by operation** (`pricing` in `POST` and `PATCH /api/v1/memory/providers`:
   `{"per_call": 0.001, "per_operation": {"recall": 0.002}}`, USD, from 0 to 100
-  per call). A call is priced at the rate in force when it is made, and only
+  per call). An organization prices a provider it [connected itself](#an-organizations-own-providers)
+  the same way, and its calls charge the same budgets. A call is priced at the rate in force when it is made, and only
   when the provider answered it (`ok`, `pending`, `held` or `not_found`). With no
   rate, calls are counted and timed and their cost stays empty, never a guess.
 - **Where it shows.** **Sessions**, **Memory providers** totals the calls of the
@@ -841,7 +842,7 @@ Each level chooses in one place, and a level that does not choose inherits:
 | Level | Who chooses | Where | Chooses |
 | --- | --- | --- | --- |
 | Deployment | Its operators | **Memory providers** (`/api/v1/memory/providers`) | Which providers are connected, and which one, if any, is the default. With no default, the default is Otari's own memory. |
-| Organization | Its owners and admins | **Memory provider** on the organization's **Memory** page (`/api/v1/organizations/me/memory/provider`) | The deployment's default, Otari's own memory, or one connected provider; whether its workspaces may choose; and the localities a provider must keep memory in to serve it. |
+| Organization | Its owners and admins | **Memory provider** on the organization's **Memory** page (`/api/v1/organizations/me/memory/provider`) | The deployment's default, Otari's own memory, or one connected provider, the deployment's or [its own](#an-organizations-own-providers); whether its workspaces may choose; and the localities a provider must keep memory in to serve it. |
 | Workspace | Its owners and admins, and the organization's | **Memory provider** on the workspace's Memory tab (`/api/v1/workspaces/{id}/memory/provider`) | Its organization's choice, or, where the organization lets workspaces choose, a provider the organization allows; and that provider's own settings. |
 
 The picker at each level names what inheriting gives today ("Deployment default
@@ -897,6 +898,44 @@ curl -X POST "$OTARI_URL/api/v1/memory/providers" \
   once. Nothing moves to another provider (see below). A provider that is the
   default, or that an organization or workspace chose, cannot be removed until
   nobody uses it; switch it off instead.
+
+### An organization's own providers
+
+An organization's owners and admins can connect providers of their own, under
+**Your providers** on the organization's **Memory** page
+(`/api/v1/organizations/me/memory/providers`, the same body as the operator's
+without `is_default` and `moves`):
+
+```bash
+curl -X POST "$OTARI_URL/api/v1/organizations/me/memory/providers" \
+  -H "Authorization: Bearer $OTARI_MASTER_KEY" -H "Content-Type: application/json" \
+  -d '{"name": "Our EverOS", "type": "everos", "api_base": "https://memory.acme.example",
+       "api_key": "...", "routing_locality": "cloud"}'
+```
+
+- **Only that organization sees it.** It is offered to the organization and to
+  its workspaces beside the deployment's providers, marked as its own, and to no
+  other organization. The operator's **Memory providers** neither lists nor
+  changes it. Connecting it chooses nothing: choose it as any other provider.
+- **It is never the default**, and its name may not repeat one of the
+  deployment's, so a picker never shows two providers of one name.
+- **Its address must be public.** The gateway resolves the host when the
+  provider is saved, when it is tested, and again on every connection, which
+  goes only to an address it checked, never through a redirect. A private,
+  loopback or link-local address (`10.0.0.5`, `127.0.0.1`, `169.254.169.254`) is
+  refused. An operator whose organizations are all trusted with the
+  deployment's network can allow such addresses with
+  `memory_organization_providers_allow_private_hosts`; off by default.
+- **It may carry a rate**, as the deployment's do, and its priced calls charge
+  the organization's budgets (see
+  [What calls to a provider cost](#what-calls-to-a-provider-cost)).
+- **The operator can switch the feature off** with
+  `memory_organization_providers` (on by default). The providers organizations
+  connected stay stored and listed, and serve nothing: every level that chose
+  one has no memory until it chooses again. An organization can still remove
+  its own, so it can always take its key back.
+- **It goes with its organization.** Deleting an organization deletes the
+  providers it connected and their keys.
 
 ### When the selected provider cannot serve
 

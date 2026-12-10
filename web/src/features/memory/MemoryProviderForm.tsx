@@ -4,7 +4,7 @@ import type {
   MemoryProvider,
   MemoryProviderLocality,
   MemoryProviderType,
-  UpdateMemoryProviderRequest,
+  UpdateOrganizationOwnedMemoryProviderRequest,
 } from "@/client"
 import { FormDialog } from "@/design-system/feedback/FormDialog"
 import { Field } from "@/design-system/forms/Field"
@@ -14,7 +14,9 @@ import { TextArea } from "@/design-system/forms/TextArea"
 import { useDirtySnapshot } from "@/design-system/forms/useDirtySnapshot"
 import {
   useAddMemoryProvider,
+  useAddOrganizationMemoryProvider,
   useUpdateMemoryProvider,
+  useUpdateOrganizationMemoryProvider,
 } from "@/shared/api/memoryProviders"
 
 import { LOCALITIES, LOCALITY_LABEL } from "./memoryProviderLabels"
@@ -104,14 +106,20 @@ function check(
   return errors
 }
 
+/** Who a provider is connected for: the whole deployment, or one organization. */
+export type MemoryProviderOwner = "deployment" | "organization"
+
 /**
  * Connect a memory provider, or change one: its name, address, key, and where
  * it keeps what agents give it. Its type is fixed once connected, and what it
  * can do is asked of it, never typed in here; a type that takes options, as an
  * MCP server mapped by hand, reads its capabilities from them.
  *
- * Making it the deployment's default is a row action of its own, since that
- * moves every organization that inherits and is confirmed against its impact.
+ * The operator connects one for the deployment; an organization's owners and
+ * admins connect one only it sees, whose address must be public unless the
+ * deployment allows private hosts. Making a deployment's provider the default
+ * is a row action of its own, since that moves every organization that inherits
+ * and is confirmed against its impact; an organization's is never the default.
  *
  * The stored key is never shown: on edit the key box names its last four
  * characters and keeps the key when left blank, as long as the address stays
@@ -122,15 +130,25 @@ export function MemoryProviderForm({
   types,
   isOpen,
   onClose,
+  owner = "deployment",
+  privateHostsAllowed = true,
 }: {
   /** The provider to edit; absent connects a new one. */
   provider?: MemoryProvider
   types: readonly MemoryProviderType[]
   isOpen: boolean
   onClose: () => void
+  owner?: MemoryProviderOwner
+  /** Whether the address may be private, loopback or link-local. */
+  privateHostsAllowed?: boolean
 }) {
-  const add = useAddMemoryProvider()
-  const update = useUpdateMemoryProvider()
+  const isOrganizations = owner === "organization"
+  const addForDeployment = useAddMemoryProvider()
+  const updateForDeployment = useUpdateMemoryProvider()
+  const addForOrganization = useAddOrganizationMemoryProvider()
+  const updateForOrganization = useUpdateOrganizationMemoryProvider()
+  const add = isOrganizations ? addForOrganization : addForDeployment
+  const update = isOrganizations ? updateForOrganization : updateForDeployment
   const write = provider ? update : add
   const [draft, setDraft] = useState<Draft>(() => draftFrom(provider, types))
   const [errors, setErrors] = useState<DraftErrors>({})
@@ -152,7 +170,7 @@ export function MemoryProviderForm({
     const priced = parsedPricing(draft)
     const pricing = "pricing" in priced ? priced.pricing : null
     if (provider) {
-      const body: UpdateMemoryProviderRequest = {
+      const body: UpdateOrganizationOwnedMemoryProviderRequest = {
         name: draft.name.trim(),
         routing_locality: draft.locality,
       }
@@ -172,21 +190,32 @@ export function MemoryProviderForm({
       update.mutate({ id: provider.id, body }, { onSuccess: onClose })
       return
     }
-    add.mutate(
-      {
-        name: draft.name.trim(),
-        type: draft.type,
-        api_base: apiBase,
-        api_key: draft.apiKey === "" ? null : draft.apiKey,
-        routing_locality: draft.locality,
-        ...(options ? { options } : {}),
-        ...(pricing ? { pricing } : {}),
-        enabled: true,
-        is_default: false,
-      },
-      { onSuccess: onClose },
-    )
+    const created = {
+      name: draft.name.trim(),
+      type: draft.type,
+      api_base: apiBase,
+      api_key: draft.apiKey === "" ? null : draft.apiKey,
+      routing_locality: draft.locality,
+      ...(options ? { options } : {}),
+      ...(pricing ? { pricing } : {}),
+      enabled: true,
+    }
+    if (isOrganizations) {
+      addForOrganization.mutate(created, { onSuccess: onClose })
+    } else {
+      addForDeployment.mutate(
+        { ...created, is_default: false },
+        { onSuccess: onClose },
+      )
+    }
   }
+
+  const connectDescription = isOrganizations
+    ? "Only this organization and its workspaces see it. Otari asks the provider what it can do once it is connected; choose it under Memory provider."
+    : "Otari asks the provider what it can do once it is connected. Organizations choose it on their Memory page."
+  const addressHelp = type?.requires_api_base
+    ? "Where the provider answers."
+    : "Optional for this type."
 
   const keyPlaceholder =
     provider?.has_api_key && provider.api_key_last4
@@ -202,11 +231,7 @@ export function MemoryProviderForm({
         if (!open) onClose()
       }}
       title={provider ? `Edit ${provider.name}` : "Connect a memory provider"}
-      description={
-        provider
-          ? undefined
-          : "Otari asks the provider what it can do once it is connected. Organizations choose it on their General page."
-      }
+      description={provider ? undefined : connectDescription}
       submitLabel={provider ? "Save" : "Connect"}
       onSubmit={submit}
       isPending={write.isPending}
@@ -218,7 +243,11 @@ export function MemoryProviderForm({
         value={draft.name}
         onChange={(name) => edit({ name })}
         placeholder="Team memory"
-        description="How organizations and workspaces see it."
+        description={
+          isOrganizations
+            ? "How this organization and its workspaces see it."
+            : "How organizations and workspaces see it."
+        }
         isInvalid={errors.name !== undefined}
         errorMessage={errors.name}
         autoFocus
@@ -243,9 +272,9 @@ export function MemoryProviderForm({
         onChange={(apiBase) => edit({ apiBase })}
         placeholder="https://memory.example.com"
         description={
-          type?.requires_api_base
-            ? "Where the provider answers."
-            : "Optional for this type."
+          isOrganizations && !privateHostsAllowed
+            ? `${addressHelp} It must reach a public address: a private, loopback or link-local one is refused.`
+            : addressHelp
         }
         isInvalid={errors.apiBase !== undefined}
         errorMessage={errors.apiBase}

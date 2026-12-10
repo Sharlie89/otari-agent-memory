@@ -791,6 +791,12 @@ export type OrganizationMemoryProvider =
   Schemas["OrganizationMemoryProviderPublic"]
 export type UpdateOrganizationMemoryProviderRequest =
   Schemas["OrganizationMemoryProviderUpdate"]
+export type OrganizationOwnedMemoryProviders =
+  Schemas["OrganizationOwnedMemoryProvidersPublic"]
+export type CreateOrganizationOwnedMemoryProviderRequest =
+  Schemas["OrganizationOwnedMemoryProviderCreate"]
+export type UpdateOrganizationOwnedMemoryProviderRequest =
+  Schemas["OrganizationOwnedMemoryProviderUpdate"]
 export type WorkspaceMemoryProvider = Schemas["WorkspaceMemoryProviderPublic"]
 export type UpdateWorkspaceMemoryProviderRequest =
   Schemas["WorkspaceMemoryProviderUpdate"]

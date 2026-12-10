@@ -142,7 +142,9 @@ def _select(client: TestClient, organization_id: uuid.UUID, workspace_id: uuid.U
 
     async def select_now() -> SelectedMemoryProvider:
         async with create_unit_of_work() as uow:
-            return await build_memory_provider_service(uow, types).select(organization_id, workspace_id)
+            return await build_memory_provider_service(uow, types, app.state.config).select(
+                organization_id, workspace_id
+            )
 
     portal = client.portal
     assert portal is not None
