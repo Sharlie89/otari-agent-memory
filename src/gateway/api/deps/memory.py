@@ -38,6 +38,7 @@ from gateway.services.memory import (
     MemoryProviderTypes,
     MemoryService,
     MemoryToolAdmission,
+    OrganizationProviderPolicy,
     RecallVectors,
     WorkspaceKeys,
 )
@@ -105,7 +106,13 @@ def build_memory_service(
         recall_vectors=recall_vectors,
         ranking=ranking,
         guardrails=MemoryMandates(config),
-        switch_gate=MemoryProviderService(uow, repos, provider_types, None) if provider_types is not None else None,
+        switch_gate=(
+            MemoryProviderService(
+                uow, repos, provider_types, None, organization_providers=_organization_provider_policy(config)
+            )
+            if provider_types is not None
+            else None
+        ),
     )
 
 
@@ -125,24 +132,36 @@ def app_memory_provider_types(state: State) -> MemoryProviderTypes:
 
 def build_app_memory_provider_service(uow: UnitOfWork, state: State) -> MemoryProviderService:
     """The provider service the container's resolver selects a workspace's provider with, on ``uow``."""
-    return build_memory_provider_service(uow, app_memory_provider_types(state))
+    config: GatewayConfig = state.config
+    return build_memory_provider_service(uow, app_memory_provider_types(state), config)
+
+
+def _organization_provider_policy(config: GatewayConfig) -> OrganizationProviderPolicy:
+    """Whether organizations may connect memory providers of their own, and where those may live, as configured."""
+    return OrganizationProviderPolicy(
+        enabled=config.memory_organization_providers,
+        allow_private_hosts=config.memory_organization_providers_allow_private_hosts,
+    )
 
 
 def build_memory_provider_service(
-    uow: UnitOfWork, types: MemoryProviderTypes, db: AsyncSession | None = None
+    uow: UnitOfWork, types: MemoryProviderTypes, config: GatewayConfig, db: AsyncSession | None = None
 ) -> MemoryProviderService:
     """Build the memory provider service. ``db`` is the request's session, for the management checks."""
     managers = ManagerChecks(db, OrganizationService(db, membership_listener=None)) if db is not None else None
-    return MemoryProviderService(uow, MemoryRepositories.on(uow), types, managers)
+    return MemoryProviderService(
+        uow, MemoryRepositories.on(uow), types, managers, organization_providers=_organization_provider_policy(config)
+    )
 
 
 def get_memory_provider_service(
     uow: Annotated[UnitOfWork, Depends(get_unit_of_work)],
     db: Annotated[AsyncSession, Depends(get_db)],
     types: Annotated[MemoryProviderTypes, Depends(get_memory_provider_types)],
+    config: Annotated[GatewayConfig, Depends(get_config)],
 ) -> MemoryProviderService:
     """The request's memory provider service."""
-    return build_memory_provider_service(uow, types, db)
+    return build_memory_provider_service(uow, types, config, db)
 
 
 def get_memory_keys(request: Request) -> WorkspaceKeys:

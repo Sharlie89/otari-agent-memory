@@ -40,6 +40,22 @@ class MemorySettings(BaseModel):
             "cannot turn the check on."
         ),
     )
+    memory_organization_providers: Annotated[bool, Shown(SettingsGroup.TOOLS)] = Field(
+        default=True,
+        description=(
+            "Let an organization's owners connect memory providers of their own, which only that organization and "
+            "its workspaces see and may choose. Off, the providers organizations already connected stay stored but "
+            "stop serving, and every level that chose one is refused until it chooses again."
+        ),
+    )
+    memory_organization_providers_allow_private_hosts: Annotated[bool, Shown(SettingsGroup.TOOLS)] = Field(
+        default=False,
+        description=(
+            "Let an organization's own memory provider live at a private, loopback or link-local address. Off, its "
+            "address must resolve to public addresses only, checked when it is saved, when it is tested and on every "
+            "connection. Turn it on only where every organization is trusted with the deployment's network."
+        ),
+    )
     memory_recall_cache: Annotated[bool, OMITTED] = Field(
         default=True,
         description=(

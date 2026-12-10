@@ -4,7 +4,8 @@ The one place the levels meet:
 
 1. The deployment offers Otari's own memory, always, and the providers its operator stored; one of them may be
    the default, which every level that inherits uses. With none, the default is Otari's own.
-2. An organization uses the deployment's default, Otari's own, or one stored provider. It may keep its workspaces
+2. An organization uses the deployment's default, Otari's own, or one stored provider: the deployment's, or one it
+   connected itself, which no other organization is shown. It may keep its workspaces
    to providers that declare certain localities, and it decides whether a workspace may choose for itself.
 3. A workspace inherits its organization's provider, or, where the organization lets it, picks one the
    organization allows. A workspace pinned when a change above it would have moved it keeps its provider whatever
@@ -45,7 +46,11 @@ BUILTIN_CAPABILITIES: Final = frozenset(MemoryCapability)
 
 @dataclass(frozen=True)
 class StoredProvider:
-    """A provider the operator stored, as resolution reads it: no address, no key."""
+    """A stored provider as resolution reads it: no address, no key.
+
+    ``organization_id`` is the organization that connected it, None for the deployment's. Resolution is handed only
+    the providers the level it resolves may see, so another organization's is never among them.
+    """
 
     id: uuid.UUID
     name: str
@@ -54,6 +59,7 @@ class StoredProvider:
     enabled: bool
     is_default: bool
     capabilities: frozenset[MemoryCapability]
+    organization_id: uuid.UUID | None = None
 
 
 @dataclass(frozen=True)

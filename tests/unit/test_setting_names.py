@@ -121,6 +121,8 @@ _SETTING_NAMES = frozenset(
         "memory_key_rotation_days",
         "memory_lexical_search",
         "memory_max_entries_per_workspace",
+        "memory_organization_providers",
+        "memory_organization_providers_allow_private_hosts",
         "memory_proposal_max_age_hours",
         "memory_read_retention_days",
         "memory_recall_cache",

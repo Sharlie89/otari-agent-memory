@@ -100,6 +100,9 @@ _PROVIDER_MATCHES_MODE = "(provider_mode = 'external') = (provider_id IS NOT NUL
 
 # Unique over the default provider, so a second one cannot be. Named so the repository can tell this refusal apart.
 MEMORY_PROVIDER_DEFAULT_INDEX = "uq_memory_providers_default"
+MEMORY_PROVIDER_DEPLOYMENT_NAME_INDEX = "uq_memory_providers_deployment_name"
+MEMORY_PROVIDER_ORGANIZATION_NAME_INDEX = "uq_memory_providers_organization_name"
+MEMORY_PROVIDER_OWNED_DEFAULT_CHECK = "check_memory_providers_owned_not_default"
 MEMORY_PROVIDER_NAME_MAX_LENGTH: Final = 64
 MEMORY_PROVIDER_TYPE_MAX_LENGTH: Final = 32
 # The most an operator may say one call to a provider costs, in USD, so a typo cannot book a fortune per recall.
@@ -107,11 +110,13 @@ MEMORY_PROVIDER_MAX_CALL_PRICE: Final = 100
 
 
 class MemoryProvider(Base):
-    """Another company's memory service the deployment connected, which organizations and workspaces may choose.
+    """Another company's memory service, connected by the deployment or by one organization for itself.
 
     Otari's own memory is always there and is no row. The key is stored encrypted (``secret_box``) and read back
     in one place, when the provider is selected for a call. ``capabilities`` is what the provider declared when it
-    was last asked; until it answers, the type's defaults.
+    was last asked; until it answers, the type's defaults. ``organization_id`` is None for the deployment's, which
+    every organization may choose; one an organization connected only it and its workspaces see, and it is never
+    the default. A name is unique among the deployment's, and among each organization's.
     """
 
     __tablename__ = "memory_providers"
@@ -119,6 +124,7 @@ class MemoryProvider(Base):
         CheckConstraint(
             _one_of("routing_locality", MEMORY_PROVIDER_LOCALITIES), name="check_memory_providers_locality"
         ),
+        CheckConstraint("organization_id IS NULL OR NOT is_default", name=MEMORY_PROVIDER_OWNED_DEFAULT_CHECK),
         Index(
             MEMORY_PROVIDER_DEFAULT_INDEX,
             "is_default",
@@ -127,10 +133,28 @@ class MemoryProvider(Base):
             sqlite_where=text("is_default"),
             postgresql_where=text("is_default"),
         ),
+        Index(
+            MEMORY_PROVIDER_DEPLOYMENT_NAME_INDEX,
+            "name",
+            unique=True,
+            sqlite_where=text("organization_id IS NULL"),
+            postgresql_where=text("organization_id IS NULL"),
+        ),
+        Index(
+            MEMORY_PROVIDER_ORGANIZATION_NAME_INDEX,
+            "organization_id",
+            "name",
+            unique=True,
+            sqlite_where=text("organization_id IS NOT NULL"),
+            postgresql_where=text("organization_id IS NOT NULL"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
-    name: Mapped[str] = mapped_column(String(MEMORY_PROVIDER_NAME_MAX_LENGTH), unique=True)
+    organization_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("organization.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(MEMORY_PROVIDER_NAME_MAX_LENGTH))
     # The registered provider type that builds its backend, such as ``everos``; fixed once stored.
     type: Mapped[str] = mapped_column(String(MEMORY_PROVIDER_TYPE_MAX_LENGTH))
     api_base: Mapped[str | None] = mapped_column(String(1024))

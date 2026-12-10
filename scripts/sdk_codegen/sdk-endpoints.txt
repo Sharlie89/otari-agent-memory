@@ -568,6 +568,11 @@ PUT /api/v1/workspaces/{workspace_id}/memory/provider                        # d
 GET /api/v1/organizations/me/memory/provider                                 # dashboard-only
 PUT /api/v1/organizations/me/memory/provider                                 # dashboard-only
 POST /api/v1/organizations/me/memory/provider/impact                         # dashboard-only, a preview before confirming
+GET /api/v1/organizations/me/memory/providers                                # dashboard-only
+POST /api/v1/organizations/me/memory/providers                               # dashboard-only
+PATCH /api/v1/organizations/me/memory/providers/{provider_id}                # dashboard-only
+DELETE /api/v1/organizations/me/memory/providers/{provider_id}               # dashboard-only
+POST /api/v1/organizations/me/memory/providers/{provider_id}/test            # dashboard-only
 GET /api/v1/memory/providers                                                 # dashboard-only, operator
 POST /api/v1/memory/providers                                                # dashboard-only, operator
 PATCH /api/v1/memory/providers/{provider_id}                                 # dashboard-only, operator

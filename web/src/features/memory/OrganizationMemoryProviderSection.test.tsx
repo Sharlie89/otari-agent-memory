@@ -209,9 +209,7 @@ describe("OrganizationMemoryProviderSection", () => {
     )
 
     expect(
-      screen.getByText(
-        /Cloud memory is selected and the operator switched it off/,
-      ),
+      screen.getByText(/Cloud memory is selected and it was switched off/),
     ).toBeInTheDocument()
   })
 })

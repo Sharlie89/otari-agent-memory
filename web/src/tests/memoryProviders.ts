@@ -5,6 +5,7 @@ import type {
   MemoryProviderOption,
   MemoryProviderType,
   OrganizationMemoryProvider,
+  OrganizationOwnedMemoryProviders,
   WorkspaceMemoryProvider,
 } from "@/client"
 
@@ -19,6 +20,7 @@ export const BUILTIN_OPTION: MemoryProviderOption = {
   routing_locality: null,
   capabilities: ["consolidation", "feedback", "history"],
   allowed: true,
+  organization_owned: false,
 }
 
 export function providerOption(
@@ -32,6 +34,7 @@ export function providerOption(
     routing_locality: "cloud",
     capabilities: ["search_filters"],
     allowed: true,
+    organization_owned: false,
     ...overrides,
   }
 }
@@ -140,6 +143,18 @@ export function memoryProvider(
     workspaces: 0,
     created_at: "2026-11-28T10:00:00Z",
     updated_at: "2026-11-28T10:00:00Z",
+    ...overrides,
+  }
+}
+
+export function organizationOwnedMemoryProviders(
+  overrides: Partial<OrganizationOwnedMemoryProviders> = {},
+): OrganizationOwnedMemoryProviders {
+  return {
+    data: [],
+    types: [memoryProviderType()],
+    allowed: true,
+    private_hosts_allowed: false,
     ...overrides,
   }
 }

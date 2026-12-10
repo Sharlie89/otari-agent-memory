@@ -216,6 +216,7 @@ PROVIDER_IS_DEFAULT = "{name} is the deployment's default memory provider. Make 
 PROVIDER_CHOICE_LOCKED = (
     "This workspace's organization chooses its memory provider. Its owners or admins can let workspaces choose."
 )
+ORGANIZATION_PROVIDERS_OFF = "This deployment does not let organizations connect memory providers of their own."
 SWITCHES_UNSUPPORTED = "{provider} does not support {switches}, so they cannot be changed for this workspace."
 
 
@@ -251,6 +252,13 @@ class MemoryProviderChoiceLockedError(TenancyForbiddenError):
 
     def __init__(self) -> None:
         super().__init__(PROVIDER_CHOICE_LOCKED)
+
+
+class OrganizationMemoryProvidersOffError(TenancyForbiddenError):
+    """The deployment does not let organizations connect memory providers of their own."""
+
+    def __init__(self) -> None:
+        super().__init__(ORGANIZATION_PROVIDERS_OFF)
 
 
 class MemorySwitchesUnsupportedError(TenancyValidationError):

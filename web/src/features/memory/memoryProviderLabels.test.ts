@@ -44,4 +44,11 @@ describe("memory provider choices", () => {
       isDisabled: false,
     })
   })
+
+  it("says which providers the organization connected itself", () => {
+    expect(
+      optionChoice(providerOption({ organization_owned: true })).description,
+    ).toBe("Cloud, connected by this organization")
+    expect(optionChoice(providerOption()).description).toBe("Cloud")
+  })
 })

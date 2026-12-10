@@ -1,6 +1,7 @@
 import type {
   EffectiveMemoryProvider,
   MemoryCapability,
+  MemoryProvider,
   MemoryProviderLocality,
   MemoryProviderOption,
   MemoryProviderUnavailableReason,
@@ -39,7 +40,7 @@ export const CAPABILITY_LABEL: Record<MemoryCapability, string> = {
 export const UNAVAILABLE_TEXT: Record<MemoryProviderUnavailableReason, string> =
   {
     provider_removed: "it was removed",
-    provider_disabled: "the operator switched it off",
+    provider_disabled: "it was switched off",
     locality_not_allowed: "its locality is not one this organization allows",
     type_not_installed:
       "this deployment can no longer reach a provider of its type",
@@ -75,14 +76,21 @@ export function localityLabel(locality: MemoryProviderLocality | null): string {
   return locality === null ? BUILTIN_LOCALITY_LABEL : LOCALITY_LABEL[locality]
 }
 
-/** One choice in a provider picker: the option's name and where it keeps memory. */
+/**
+ * One choice in a provider picker: the option's name, where it keeps memory,
+ * and whether the organization connected it itself rather than the deployment.
+ */
 export function optionChoice(option: MemoryProviderOption): SelectOption {
+  const where = localityLabel(option.routing_locality)
+  const owned = option.organization_owned
+    ? `${where}, connected by this organization`
+    : where
   return {
     value: choiceValue(option.kind, option.provider_id),
     label: option.kind === "builtin" ? "Otari memory (built in)" : option.name,
     description: option.allowed
-      ? localityLabel(option.routing_locality)
-      : `${localityLabel(option.routing_locality)}, not allowed by this organization`,
+      ? owned
+      : `${owned}, not allowed by this organization`,
     isDisabled: !option.allowed,
   }
 }
@@ -109,4 +117,21 @@ export function unavailableSentence(provider: EffectiveMemoryProvider): string {
   const reason = provider.unavailable_reason
   if (reason === null) return ""
   return `Memory is off here: ${providerName(provider)} is selected and ${UNAVAILABLE_TEXT[reason]}. What memory already holds stays with it; choose another provider to go on.`
+}
+
+/** How many levels chose a connected provider, as its row says it. */
+export function chosenBy(row: MemoryProvider): string {
+  if (row.organizations === 0 && row.workspaces === 0) return "Nobody chose it"
+  const parts: string[] = []
+  if (row.organizations > 0) {
+    parts.push(
+      `${row.organizations} ${row.organizations === 1 ? "organization" : "organizations"}`,
+    )
+  }
+  if (row.workspaces > 0) {
+    parts.push(
+      `${row.workspaces} ${row.workspaces === 1 ? "workspace" : "workspaces"}`,
+    )
+  }
+  return parts.join(", ")
 }

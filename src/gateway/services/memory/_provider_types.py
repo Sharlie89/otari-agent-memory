@@ -50,6 +50,8 @@ class ExternalProviderConfig:
     capabilities: frozenset[MemoryCapability]
     # What the operator configured beyond the address and key, as the type's ``check_options`` kept it.
     options: Mapping[str, Any] = field(default_factory=dict)
+    # An organization's own provider: every connection resolves its host and dials only a public address.
+    public_only: bool = False
 
 
 @dataclass(frozen=True)
