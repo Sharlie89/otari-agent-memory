@@ -470,6 +470,9 @@ class McpProvider(AnyMemory):
         payload = await self._tool(call.tool, self._arguments(call, ctx, values), ctx, item=item)
         fields = call.results
         listed = read_path(payload, fields.items) if fields.items is not None else payload
+        # A get may answer the one object it was asked for (Mem0's get_memory, Graphiti's get_entity_edge).
+        if item and isinstance(listed, dict):
+            listed = [listed]
         if not isinstance(listed, list):
             raise ProviderError(self.METADATA.name, None, "unexpected_response")
         return [self._mapped_item(call, entry) for entry in listed]

@@ -214,7 +214,9 @@ mapping = {
   `member_id`, and search and recall `member_id`. `history` and `review` cannot be declared:
   versions and held writes are not read from a mapped tool.
 - An item's `text` is a string, or a list of strings joined by new lines; `relevance` is clamped to
-  0 to 1; `recorded_at` is an ISO time, read as UTC without a zone. Items come back as `fact`, and in
+  0 to 1; `recorded_at` is an ISO time, read as UTC without a zone. A mapped get may answer one
+  object where `results.items` points (or as the whole result, without it), read as the one item;
+  search and recall must answer a list. Items come back as `fact`, and in
   the workspace scope unless `results.scope` names where the scope is. A mapped forget counts one
   version, and a mapped confirm or flag says nothing about the item. An operation the mapping leaves
   out raises `ProviderError` tagged `operation_not_mapped`.
