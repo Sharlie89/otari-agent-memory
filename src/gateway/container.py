@@ -509,7 +509,7 @@ def _memory_ranking_port_factory(url: str, token: str) -> PortFactory[MemoryRank
 
 
 def memory_provider_types() -> MemoryProviderTypes:
-    """The memory provider types this build connects, ``everos`` and ``otari-protocol``, for an app to hold."""
+    """The memory provider types this build connects, for an app to hold."""
     return external_memory_provider_types()
 
 

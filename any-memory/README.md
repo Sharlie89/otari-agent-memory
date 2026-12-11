@@ -38,7 +38,8 @@ AnyMemory.get_provider_metadata("everos")
 `create` takes:
 
 - `api_base`: the service's URL. Required: a memory provider is a service you run or rent.
-- `api_key`: sent as `Authorization: Bearer <key>` when set.
+- `api_key`: sent as `Authorization: Bearer <key>` when set, unless the provider's own scheme differs
+  (`mem0` sends `Token <key>`).
 - `timeout`: seconds per request, 10 by default.
 - `client`: an `httpx.AsyncClient` you own. The provider sends every request through it, with its own
   timeout and without following a redirect, and never closes it or changes its settings.
@@ -109,6 +110,34 @@ The limits, which `capabilities()` states by declaring `member_scope` and nothin
   workspace scope holds, so the workspace scope is a user owner instead.
 - It has no authentication of its own and expects a gateway in front; `api_key` is sent as a bearer
   credential for that gateway.
+
+### `mem0`
+
+The [Mem0 Platform](https://mem0.ai) over its REST API, at `https://api.mem0.ai`. It needs an API key,
+sent as `Authorization: Token <key>`; the key names the Mem0 project.
+
+| Otari | Mem0 |
+|---|---|
+| workspace | `app_id`: every memory written carries it, and every search filters on it |
+| member | `user_id` `<workspace>:<member>` |
+| workspace scope | `user_id` `<workspace>:workspace` |
+| `add` | `POST /v3/memories/add/` of one user message, with `timestamp` set to when it was observed and the Otari kind in `metadata` |
+| `recall`, `search` | `POST /v3/memories/search/` once per owner the member may see, filtered on the `app_id` and the `user_id`, merged by score |
+| `get` | `GET /v1/memories/{id}/`; a memory outside the workspace or of an owner the member may not see is not found |
+| `forget` | `GET` then `DELETE /v1/memories/{id}/` |
+| `confirm`, `flag` | `GET` then `POST /v1/feedback/`: `POSITIVE`, `NEGATIVE`, or `VERY_NEGATIVE` for `unsafe`, with the reason |
+| `erase` | `DELETE /v1/memories/?app_id=<workspace>`, which Mem0 queues |
+
+It declares `member_scope` and `feedback`. The limits:
+
+- A write always extracts asynchronously: Mem0 answers an event at once, so the receipt is `pending` with
+  no item id, and extraction may keep nothing or several memories.
+- No `review`, `tombstones` or `history`: v3 extraction only adds. No `search_filters` either: Mem0
+  narrows by date, but not by the kind kept in `metadata`.
+- Mem0 keeps no author, so only a member who manages the workspace forgets a workspace memory.
+- Feedback tells Mem0 what to learn from; it says nothing of where the item stands, so `confirm` and
+  `flag` return `None`.
+- Mem0 takes no idempotency key, so a write repeated after a lost answer may be extracted twice.
 
 ### `mcp`
 

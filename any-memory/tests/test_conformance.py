@@ -146,9 +146,29 @@ def _mcp() -> Answer:
     return answer
 
 
+def _mem0() -> Answer:
+    """Mem0 as its API reference describes a write.
+
+    ``/v3/memories/add/`` queues extraction and answers an event at once. The
+    v1 add, without ``async_mode``, runs the extraction model inside the request.
+    """
+
+    def answer(request: httpx.Request) -> tuple[httpx.Response, float]:
+        if request.url.path == "/v3/memories/add/":
+            return httpx.Response(200, json={"event_id": "e-1", "status": "PENDING"}), 0.05
+        if request.url.path == "/v1/memories/" and request.method == "POST":
+            if json.loads(request.content).get("async_mode") is True:
+                return httpx.Response(200, json={"message": "queued", "status": "PENDING"}), 0.05
+            return httpx.Response(200, json={"results": [{"id": "m-1", "event": "ADD"}]}), EXTRACTION_SECONDS
+        return httpx.Response(404), 0.0
+
+    return answer
+
+
 SCENARIOS: dict[str, Scenario] = {
     "everos": Scenario(_everos),
     "mcp": Scenario(_mcp),
+    "mem0": Scenario(_mem0, {"api_key": "m0-key"}),
     "otari-protocol": Scenario(_otari_protocol),
 }
 

@@ -1,4 +1,4 @@
-"""The memory provider types this build connects: ``everos``, ``mcp`` and ``otari-protocol``, through ``any_memory``.
+"""The memory provider types this build connects through ``any_memory``: everos, mcp, mem0 and otari-protocol.
 
 Each builds its backend with :func:`build_external_memory_backend`, from a stored provider and the workspace's
 settings for it, taking the capabilities the provider declared when it was last asked as given, so building one
@@ -195,6 +195,15 @@ def external_memory_provider_types(
                 probe=_prober("everos", shared),
                 default_capabilities=frozenset({MemoryCapability.MEMBER_SCOPE}),
                 settings=(_EVEROS_SEARCH,),
+            ),
+            MemoryProviderType(
+                type="mem0",
+                label="Mem0",
+                description="The Mem0 Platform, through its REST API, with an API key. It keeps members' memories "
+                "and the workspace's apart, and takes confirms and flags as feedback.",
+                build=_builder("mem0", shared),
+                probe=_prober("mem0", shared),
+                default_capabilities=frozenset({MemoryCapability.MEMBER_SCOPE, MemoryCapability.FEEDBACK}),
             ),
             MemoryProviderType(
                 type="mcp",
