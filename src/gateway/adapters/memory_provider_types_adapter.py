@@ -1,4 +1,5 @@
-"""The memory provider types this build connects through ``any_memory``: everos, mcp, mem0, otari-protocol, zep.
+"""The memory provider types this build connects through ``any_memory``: everos, mcp, mem0,
+otari-protocol, supermemory, zep.
 
 Each builds its backend with :func:`build_external_memory_backend`, from a stored provider and the workspace's
 settings for it, taking the capabilities the provider declared when it was last asked as given, so building one
@@ -212,6 +213,15 @@ def external_memory_provider_types(
                 "workspace's apart, and leaves out the facts it marked as no longer true.",
                 build=_builder("zep", shared),
                 probe=_prober("zep", shared),
+                default_capabilities=frozenset({MemoryCapability.MEMBER_SCOPE}),
+            ),
+            MemoryProviderType(
+                type="supermemory",
+                label="Supermemory",
+                description="Supermemory, through its v5 REST API, with an API key. It keeps members' memories and "
+                "the workspace's apart, each in a namespace of its own.",
+                build=_builder("supermemory", shared),
+                probe=_prober("supermemory", shared),
                 default_capabilities=frozenset({MemoryCapability.MEMBER_SCOPE}),
             ),
             MemoryProviderType(
