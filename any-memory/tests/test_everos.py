@@ -57,7 +57,7 @@ def _router(**routes: Callable[[httpx.Request], httpx.Response]) -> Callable[[ht
 def test_it_declares_member_scope_and_nothing_it_does_not_keep() -> None:
     metadata = AnyMemory.get_provider_metadata("everos")
     assert metadata.capabilities == frozenset({Capability.MEMBER_SCOPE})
-    assert AnyMemory.get_supported_providers() == ["everos", "mcp", "mem0", "otari-protocol", "zep"]
+    assert AnyMemory.get_supported_providers() == ["cognee", "everos", "mcp", "mem0", "otari-protocol", "zep"]
 
 
 @pytest.mark.asyncio

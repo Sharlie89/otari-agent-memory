@@ -56,7 +56,14 @@ def _types(server: _Served) -> MemoryProviderTypes:
 async def test_the_build_connects_its_types_and_none_is_named_as_otaris_own() -> None:
     types = external_memory_provider_types()
 
-    assert [provider_type.type for provider_type in types.all()] == ["everos", "mcp", "mem0", "otari-protocol", "zep"]
+    assert [provider_type.type for provider_type in types.all()] == [
+        "cognee",
+        "everos",
+        "mcp",
+        "mem0",
+        "otari-protocol",
+        "zep",
+    ]
     assert "otari" not in types
 
 
