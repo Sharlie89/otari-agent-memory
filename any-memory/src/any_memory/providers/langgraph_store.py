@@ -98,7 +98,9 @@ class LangGraphStoreProvider(AnyMemory):
         headers = {"Accept": "application/json"}
         if self._api_key:
             headers["X-Api-Key"] = self._api_key
-        response = await self._http.request(method, f"{self._api_base}{path}", headers=headers, json=json, params=params)
+        response = await self._http.request(
+            method, f"{self._api_base}{path}", headers=headers, json=json, params=params
+        )
         if response.status_code == httpx.codes.NOT_FOUND:
             raise ItemNotFoundError(name, 404, "not_found")
         if not response.is_success:
@@ -223,7 +225,9 @@ class LangGraphStoreProvider(AnyMemory):
         """Delete the workspace's items a page at a time; one left after the rounds raises, and the host asks again."""
         prefix = [_ROOT, workspace_id]
         for _ in range(_ERASE_ROUNDS):
-            payload = await self._call("POST", "/store/items/search", json={"namespace_prefix": prefix, "limit": _ERASE_PAGE})
+            payload = await self._call(
+                "POST", "/store/items/search", json={"namespace_prefix": prefix, "limit": _ERASE_PAGE}
+            )
             items = self._items(payload)
             if not items:
                 return
