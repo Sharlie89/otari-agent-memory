@@ -1,4 +1,5 @@
-"""The memory provider types this build connects through ``any_memory``: everos, mcp, mem0, otari-protocol, zep.
+"""The memory provider types this build connects through ``any_memory``: everos, langgraph-store, mcp, mem0,
+otari-protocol, zep.
 
 Each builds its backend with :func:`build_external_memory_backend`, from a stored provider and the workspace's
 settings for it, taking the capabilities the provider declared when it was last asked as given, so building one
@@ -212,6 +213,16 @@ def external_memory_provider_types(
                 "workspace's apart, and leaves out the facts it marked as no longer true.",
                 build=_builder("zep", shared),
                 probe=_prober("zep", shared),
+                default_capabilities=frozenset({MemoryCapability.MEMBER_SCOPE}),
+            ),
+            MemoryProviderType(
+                type="langgraph-store",
+                label="LangGraph store",
+                description="The long-term memory store of a LangSmith Deployment or a self-hosted LangGraph Agent "
+                "Server, with a LangSmith API key where it asks for one. It keeps what Otari writes as written, "
+                "members' memories apart from the workspace's.",
+                build=_builder("langgraph-store", shared),
+                probe=_prober("langgraph-store", shared),
                 default_capabilities=frozenset({MemoryCapability.MEMBER_SCOPE}),
             ),
             MemoryProviderType(

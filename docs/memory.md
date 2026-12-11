@@ -668,15 +668,15 @@ Otari's own memory is one of several things that can keep a workspace's memory.
 A deployment can instead connect a service run by another company, as long as it
 speaks the [memory provider protocol](memory-provider-protocol.md), over HTTP or
 as an MCP server, or is [EverOS](https://github.com/EverMind-AI/EverOS),
-[Mem0](https://mem0.ai) or [Zep](https://www.getzep.com), which Otari reaches
-through an adapter each, or is an MCP memory server whose tools the operator
+[Mem0](https://mem0.ai), [Zep](https://www.getzep.com) or a LangGraph store,
+which Otari reaches through an adapter each, or is an MCP memory server whose tools the operator
 maps. Otari still decides who may remember and recall what, screens what is
 written, applies the workspace's switches and meters every call; the provider
 only keeps the memory and finds it again. Nothing about the tools or automatic
 recall changes for an agent.
 
-A connection is a provider type (`otari-protocol`, `everos`, `mem0`, `zep` or
-`mcp`), the service's base URL and, where it asks for one, a credential. An
+A connection is a provider type (`otari-protocol`, `everos`, `mem0`, `zep`,
+`langgraph-store` or `mcp`), the service's base URL and, where it asks for one, a credential. An
 operator connects one, and each organization and workspace chooses it, as
 [Choose a memory provider](#choose-a-memory-provider) describes. Saving or testing a
 connection asks the service what it supports, Otari stores the answer, and uses
@@ -690,7 +690,9 @@ workspace's apart and nothing else; its mapping and limits are in the
 confirms and flags as feedback; see [its section](../any-memory/README.md#mem0).
 Zep (base URL `https://api.getzep.com`, with a Zep project API key) keeps them
 apart and leaves out the facts it marked as no longer true; see
-[its section](../any-memory/README.md#zep).
+[its section](../any-memory/README.md#zep). A LangGraph store (a LangSmith
+Deployment's URL, with a LangSmith API key) keeps what Otari writes as written;
+see [its section](../any-memory/README.md#langgraph-store).
 A call that the provider cannot answer in time (five seconds by default) or
 answers with an error is
 treated as memory being unavailable: automatic recall goes on without it and a
@@ -869,7 +871,8 @@ curl -X POST "$OTARI_URL/api/v1/memory/providers" \
 ```
 
 - **The types are the build's.** The list answers with the provider types this
-  deployment can connect (`types`): `otari-protocol`, `everos`, `mem0`, `zep` and `mcp`. A type it does
+  deployment can connect (`types`): `otari-protocol`, `everos`, `mem0`, `zep`,
+  `langgraph-store` and `mcp`. A type it does
   not list is refused, and no provider may be named `otari`, which is Otari's
   own memory's name. A workspace on EverOS may choose its search method
   (`search_method`) as its own setting.

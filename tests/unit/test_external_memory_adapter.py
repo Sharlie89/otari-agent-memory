@@ -168,7 +168,7 @@ async def test_an_unspecified_501_is_a_backend_error_not_a_capability_error() ->
 
 
 def test_the_builder_serves_both_provider_types_and_names_the_capabilities_of_everos() -> None:
-    assert EXTERNAL_MEMORY_PROVIDER_TYPES == ("everos", "mcp", "mem0", "otari-protocol", "zep")
+    assert EXTERNAL_MEMORY_PROVIDER_TYPES == ("everos", "langgraph-store", "mcp", "mem0", "otari-protocol", "zep")
     everos = build_external_memory_backend("everos", "http://localhost:8000", None, {"app_id": "acme"})
     assert everos.name == "everos" and everos.capabilities == {MemoryCapability.MEMBER_SCOPE}
     mem0 = build_external_memory_backend("mem0", "https://api.mem0.ai", "m0-key", {})
@@ -176,6 +176,8 @@ def test_the_builder_serves_both_provider_types_and_names_the_capabilities_of_ev
     assert mem0.capabilities == {MemoryCapability.MEMBER_SCOPE, MemoryCapability.FEEDBACK}
     zep = build_external_memory_backend("zep", "https://api.getzep.com", "z-key", {})
     assert zep.name == "zep" and zep.capabilities == {MemoryCapability.MEMBER_SCOPE}
+    store = build_external_memory_backend("langgraph-store", "https://agent.example.com", None, {})
+    assert store.name == "langgraph-store" and store.capabilities == {MemoryCapability.MEMBER_SCOPE}
     protocol = build_external_memory_backend("otari-protocol", "https://m.example", "secret", {"timeout_seconds": 2})
     assert protocol.name == "otari-protocol" and protocol.capabilities == frozenset()
 

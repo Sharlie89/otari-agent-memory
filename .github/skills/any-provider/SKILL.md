@@ -627,3 +627,17 @@ facts Zep extracts from it, edges of a graph.
   a stale fact acts on it.
 - Erasing by a listing that matches by substring (`otari:ws-1:` also matches `otari:ws-10:`) checks
   each hit for the exact prefix before deleting.
+
+### 2026-12-11, LangGraph store (any-memory)
+
+The first provider that is a store rather than a memory service: it keeps what it is sent and extracts
+nothing.
+
+- A store can honor Otari's idempotency where a service cannot: the write's idempotency key is the item's
+  key, so a repeated write replaces the item. The write is synchronous, so the receipt is `accepted` with
+  an id, and the conformance fake answers at once.
+- Namespaces are matched label by label as a prefix, so `("otari", ws, "members", member)` is an exact
+  owner; a prefix of the workspace alone would also return every member's own items, so recall asks each
+  owner's namespace on its own.
+- The GET takes the namespace as one dotted string (`otari.ws-1.workspace`), as the LangGraph SDK sends it,
+  while PUT, DELETE and search take it as a list.
