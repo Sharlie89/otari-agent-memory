@@ -19,9 +19,10 @@ def _providers() -> dict[str, type["AnyMemory"]]:
     from any_memory.providers.mcp import McpProvider
     from any_memory.providers.mem0 import Mem0Provider
     from any_memory.providers.otari_protocol import OtariProtocolProvider
+    from any_memory.providers.supermemory import SupermemoryProvider
     from any_memory.providers.zep import ZepProvider
 
-    providers = (EverOSProvider, McpProvider, Mem0Provider, OtariProtocolProvider, ZepProvider)
+    providers = (EverOSProvider, McpProvider, Mem0Provider, OtariProtocolProvider, SupermemoryProvider, ZepProvider)
     return {provider.METADATA.name: provider for provider in providers}
 
 

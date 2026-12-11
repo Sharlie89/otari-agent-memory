@@ -179,11 +179,23 @@ def _zep() -> Answer:
     return answer
 
 
+def _supermemory() -> Answer:
+    """Supermemory as its v5 API reference describes a write: the document is queued and memories form after."""
+
+    def answer(request: httpx.Request) -> tuple[httpx.Response, float]:
+        if request.method == "POST" and request.url.path.endswith("/document"):
+            return httpx.Response(200, json={"id": "doc-1", "status": "queued"}), 0.05
+        return httpx.Response(404), 0.0
+
+    return answer
+
+
 SCENARIOS: dict[str, Scenario] = {
     "everos": Scenario(_everos),
     "mcp": Scenario(_mcp),
     "mem0": Scenario(_mem0, {"api_key": "m0-key"}),
     "otari-protocol": Scenario(_otari_protocol),
+    "supermemory": Scenario(_supermemory, {"api_key": "sm-key"}),
     "zep": Scenario(_zep, {"api_key": "z-key"}),
 }
 

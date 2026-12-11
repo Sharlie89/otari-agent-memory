@@ -627,3 +627,21 @@ facts Zep extracts from it, edges of a graph.
   a stale fact acts on it.
 - Erasing by a listing that matches by substring (`otari:ws-1:` also matches `otari:ws-10:`) checks
   each hit for the exact prefix before deleting.
+
+### 2026-12-11, Supermemory (any-memory)
+
+The first provider whose tenant is the path itself: a namespace, created on its first write.
+
+- A tenant name the service constrains is checked before the call, not after. Supermemory's namespace
+  takes `[A-Za-z0-9_:-]` up to 100 characters, so a workspace or member id holding anything else is
+  refused with `unsupported_id` rather than sent as a path segment to be read as a traversal.
+- A tenant that does not exist yet is not an error. Searching a namespace nobody has written to
+  answers 404, which reads as no memory rather than as a failure, because the owner simply has none.
+- An error body written for a person is not a tag. Supermemory answers `{"error": "<sentence>"}`, and a
+  one-word sentence passes `safe_tag`, so the message would reach the host as a tag; the status alone
+  is kept instead. Use a provider's `code` where it has one, never its prose.
+- Forgetting that hides rather than deletes is still forgetting, but the item must then read as gone:
+  a memory marked `isForgotten` is not found, so a get after a forget does not hand it back.
+- An idempotency key is worth a home even where the service has no header for one. Supermemory appends
+  to a document whose id it already holds, so the key becomes the document id and a repeated write adds
+  no second copy.

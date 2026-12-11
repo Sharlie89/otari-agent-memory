@@ -167,6 +167,35 @@ It declares `member_scope`. The limits:
 - Each call looks the owner's graph up first (`POST /graphs/lookup`), so a recall is up to four requests,
   two of them in parallel per owner.
 
+### `supermemory`
+
+[Supermemory](https://supermemory.ai) over its v5 REST API, at `https://api.supermemory.ai`. It needs an
+API key, sent as `Authorization: Bearer <key>`.
+
+| Otari | Supermemory |
+|---|---|
+| member | the namespace `otari:<workspace>:<member>` |
+| workspace scope | the namespace `otari:<workspace>:workspace` |
+| an item | a memory Supermemory learned from a document |
+| `add` | `POST /ns/{namespace}/document` with `date` set to when it was observed; the namespace is created on its first write |
+| `recall`, `search` | `POST /ns/{namespace}/search` with `searchMode: memories` on each namespace the member may see, merged by similarity |
+| `get` | `GET /ns/{namespace}/memories/{id}`, on each namespace the member may see |
+| `forget` | `DELETE /ns/{namespace}/memories` with the id, once the namespace is known |
+| `erase` | `GET /ns` for the workspace's namespaces, then `DELETE /ns/{namespace}` for each |
+
+It declares `member_scope`. The limits:
+
+- A namespace takes letters, digits, `_`, `:` and `-`, up to 100 of them, so a workspace or member id
+  with anything else is refused before any call.
+- A write is a document Supermemory forms memories from in the background, so the receipt is `pending`
+  with no item id, and it may yield no memory or several. An idempotency key becomes the document id,
+  which is how a repeat adds no new content.
+- Forgetting takes the memory out of recall rather than deleting it; Supermemory keeps it, marked as
+  forgotten, until its namespace is deleted. A memory already forgotten is not found.
+- Supermemory keeps no author, so only a member who manages the workspace forgets a workspace memory.
+- `POST /feedback` is feedback about the API, not about a memory, so no `feedback`. No `review`,
+  `tombstones`, `history` or `search_filters` either.
+
 ### `mcp`
 
 A memory server reached over MCP's Streamable HTTP transport, with no MCP SDK: the library speaks the
