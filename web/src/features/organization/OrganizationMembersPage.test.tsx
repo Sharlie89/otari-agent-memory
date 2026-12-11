@@ -33,6 +33,7 @@ import {
   pressRowAction,
 } from "@/tests/rowMenu"
 import { pickOption, selectTrigger } from "@/tests/select"
+import { ENDED_REASONS } from "./roles"
 
 interface Request {
   url: string
@@ -75,6 +76,9 @@ function mockApi(opts: {
   // What a tenant's picker offers instead: the organization's own budgets. Its
   // ceilings are `scopedBudgets`, read through the organization's surface.
   organizationBudgets?: Budget[]
+  // The other view of the member list: the memberships that grant nothing. The
+  // two views are exclusive, as the route's are, so a row belongs to one list.
+  endedMembers?: OrganizationMember[]
 }) {
   const context = opts.context ?? organizationContext()
   const members = opts.members ?? [organizationMember()]
@@ -89,6 +93,7 @@ function mockApi(opts: {
     owned_by: id.split(":")[0],
   }))
   const organizationBudgets = opts.organizationBudgets ?? []
+  const endedMembers = opts.endedMembers ?? []
   const requests: Request[] = []
 
   // The join the gateway does now (otari#1381), so a test still describes the
@@ -223,16 +228,25 @@ function mockApi(opts: {
       }
       return jsonResponse(scopedBudgets[0] ?? {}, method === "POST" ? 201 : 200)
     }
+    if (url.includes("/restore")) {
+      return jsonResponse(endedMembers[0] ?? members[0])
+    }
     if (url.includes(`${API_ROOT}/organizations/me/members`)) {
       if (method === "GET") {
-        // The window, like the route: a test that ignored it could not tell a
-        // paged read from a read of everything.
+        // The window and the view, like the route: a test that ignored either
+        // could not tell a paged read from a read of everything, nor one view of
+        // the list from another. The reason filters as the server filters, so a
+        // test puts every ended row in one list and presses the tab it wants.
         const params = new URL(url, "http://localhost").searchParams
         const skip = Number(params.get("skip") ?? 0)
         const limit = Number(params.get("limit") ?? 100)
+        const reason = params.get("ended")
+        const listed = reason
+          ? endedMembers.filter((one) => one.ended_reason === reason)
+          : members
         return jsonResponse({
-          data: members.slice(skip, skip + limit).map(joined),
-          count: members.length,
+          data: listed.slice(skip, skip + limit).map(joined),
+          count: listed.length,
         })
       }
       if (method === "POST") {
@@ -911,23 +925,6 @@ describe("OrganizationMembersPage", () => {
     ).toBeInTheDocument()
   })
 
-  it("says how the invitee joins when the email reaches nobody", async () => {
-    // A transport that delivers to nobody hands the inviter a link, exactly as
-    // no transport does, so the dialog must not promise an email either.
-    mockApi({ members: [OWNER] })
-    const user = userEvent.setup()
-    renderPage(<OrganizationMembersPage />, { mail: "sends_only" })
-
-    await user.click(
-      await screen.findByRole("button", { name: "Invite member" }),
-    )
-    expect(
-      screen.getByText(
-        /an accept link to share, or accepting once they sign in/,
-      ),
-    ).toBeInTheDocument()
-  })
-
   it("says the email will be sent when mail is configured", async () => {
     mockApi({ members: [OWNER] })
     const user = userEvent.setup()
@@ -1260,7 +1257,7 @@ describe("OrganizationMembersPage", () => {
   })
 
   it("leaves the spend cells empty for a member with no spend row", async () => {
-    // A member added by address before any key was issued has no `users` row, so
+    // An invited member before any key was issued has no `users` row, so
     // there is nothing to report. Empty rather than zero: zero would claim they
     // are on the gateway and have spent nothing.
     mockApi({
@@ -1309,6 +1306,24 @@ describe("OrganizationMembersPage", () => {
       (r) => r.method === "PATCH" && r.url.includes(`${API_ROOT}/users/`),
     )
     expect(patch?.body).toEqual({ blocked: true })
+  })
+
+  it("keeps a horizontal swipe past the workspace table's edge inside it", async () => {
+    mockApi({ members: [OWNER, ANALYST], workspaces: [workspace()] })
+    const actor = userEvent.setup()
+    renderPage(<OrganizationMembersPage />)
+
+    await screen.findByText("Analyst")
+    await pressRowAction(actor, /^Edit…/, rowFor("Analyst"))
+    await screen.findByRole("dialog", { name: "Edit member" })
+
+    // jsdom lays nothing out, so the table's own container is the only reachable
+    // expression of "this table scrolls sideways and stops at its edge" rather
+    // than chaining a swipe into browser history.
+    expect(screen.getByText("Workspace access").nextElementSibling).toHaveClass(
+      "overflow-x-auto",
+      "overscroll-x-contain",
+    )
   })
 
   it("opens the member editor in a dialog, naming the member", async () => {
@@ -1462,6 +1477,51 @@ describe("OrganizationMembersPage", () => {
         allowed_tools: ["exa-search"],
       }),
     )
+  })
+
+  it("marks the deployment's own budgets when the picker holds a tenant's too", async () => {
+    // An operator's list carries both, and which one a ceiling names decides who
+    // can move it: the deployment's is nobody's to edit from a tenant, a
+    // tenant's is that tenant's. Unmarked, the two read alike.
+    mockApi({
+      members: [OWNER, ANALYST],
+      users: [user({ user_id: ANALYST.attribution_user_id as string })],
+      workspaces: [workspace()],
+      workspaceMembers: {
+        "44444444-4444-4444-4444-444444444444": [
+          workspaceMember({
+            id: "membership-1",
+            user_id: ANALYST.user_id as string,
+            role: "member",
+          }),
+        ],
+      },
+      context: organizationContext({ deployment_operator: true }),
+      budgets: [
+        budget({ budget_id: "bud-deployment", name: "Team standard" }),
+        budget({
+          budget_id: "bud-tenant",
+          name: "Tenant cap",
+          organization_id: "33333333-3333-3333-3333-333333333333",
+        }),
+      ],
+    })
+    const actor = userEvent.setup()
+    renderPage(<OrganizationMembersPage />)
+
+    await screen.findByText("Analyst")
+    await pressRowAction(actor, /^Edit…/, rowFor("Analyst"))
+    await screen.findByText("Workspace access")
+
+    await actor.click(selectTrigger("Budget in Default Workspace"))
+    expect(
+      await screen.findByRole("option", {
+        name: "Team standard (deployment)",
+      }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole("option", { name: "Tenant cap" }),
+    ).toBeInTheDocument()
   })
 })
 
@@ -1722,6 +1782,209 @@ describe("OrganizationMembersPage for a tenant who does not operate the deployme
     await screen.findByText("Analyst")
     expect((await screen.findAllByText("All models")).length).toBeGreaterThan(0)
     expect(screen.getByText("Spend")).toBeInTheDocument()
+  })
+
+  it("asks the server for the removed memberships when the Removed tab is pressed", async () => {
+    const actor = userEvent.setup()
+    const requests = mockApi({
+      members: [OWNER, ANALYST],
+      endedMembers: [
+        organizationMember({
+          ...ANALYST,
+          organization_member_id: "gone-membership",
+          full_name: "Gone",
+          status: "suspended",
+          ended_reason: "removed_by_admin",
+        }),
+      ],
+    })
+    renderPage(<OrganizationMembersPage />)
+    await screen.findByText("Analyst")
+
+    await actor.click(screen.getByRole("button", { name: "Removed" }))
+
+    await screen.findByText("Gone")
+    expect(screen.queryByText("Analyst")).not.toBeInTheDocument()
+    expect(screen.getByText("Removed by an owner or admin")).toBeInTheDocument()
+    expect(
+      requests.some(
+        (request) =>
+          request.method === "GET" &&
+          request.url.includes("/organizations/me/members") &&
+          request.url.includes("ended=removed_by_admin"),
+      ),
+    ).toBe(true)
+  })
+
+  it("offers one tab per way a membership ends", async () => {
+    mockApi({ members: [OWNER, ANALYST] })
+    renderPage(<OrganizationMembersPage />)
+
+    await screen.findByText("Analyst")
+    expect(
+      screen.getByRole("button", { name: "In the organization" }),
+    ).toBeInTheDocument()
+    for (const words of Object.values(ENDED_REASONS)) {
+      expect(
+        screen.getByRole("button", { name: words.label }),
+      ).toBeInTheDocument()
+    }
+  })
+
+  it("shows each ended tab only the memberships that ended its way", async () => {
+    const actor = userEvent.setup()
+    const requests = mockApi({
+      members: [OWNER],
+      endedMembers: [
+        organizationMember({
+          ...ANALYST,
+          organization_member_id: "removed-membership",
+          full_name: "Removed Person",
+          status: "suspended",
+          ended_reason: "removed_by_admin",
+        }),
+        organizationMember({
+          ...ANALYST,
+          organization_member_id: "declined-membership",
+          full_name: "Declined Person",
+          status: "suspended",
+          ended_reason: "invitation_declined",
+        }),
+      ],
+    })
+    renderPage(<OrganizationMembersPage />)
+    await screen.findByText("Operator")
+
+    await actor.click(screen.getByRole("button", { name: "Declined" }))
+
+    await screen.findByText("Declined Person")
+    expect(screen.queryByText("Removed Person")).not.toBeInTheDocument()
+    expect(
+      requests.some(
+        (request) =>
+          request.method === "GET" &&
+          request.url.includes("ended=invitation_declined"),
+      ),
+    ).toBe(true)
+  })
+
+  it("names an ended row by what ended it, not by its status", async () => {
+    const actor = userEvent.setup()
+    mockApi({
+      members: [OWNER],
+      endedMembers: [
+        organizationMember({
+          ...ANALYST,
+          organization_member_id: "declined-membership",
+          full_name: "Declined Person",
+          status: "suspended",
+          ended_reason: "invitation_declined",
+        }),
+      ],
+    })
+    renderPage(<OrganizationMembersPage />)
+    await screen.findByText("Operator")
+
+    await actor.click(screen.getByRole("button", { name: "Declined" }))
+
+    await screen.findByText("Declined Person")
+    expect(screen.getByText("DECLINED")).toBeInTheDocument()
+    expect(screen.queryByText("SUSPENDED")).not.toBeInTheDocument()
+  })
+
+  it("says what each ended tab is empty of, in its own words", async () => {
+    const actor = userEvent.setup()
+    mockApi({ members: [OWNER] })
+    renderPage(<OrganizationMembersPage />)
+    await screen.findByText("Operator")
+
+    await actor.click(screen.getByRole("button", { name: "Revoked" }))
+
+    expect(
+      await screen.findByText("No invitation has been revoked."),
+    ).toBeInTheDocument()
+  })
+
+  it("puts a removed member back through the restore route", async () => {
+    const actor = userEvent.setup()
+    const requests = mockApi({
+      members: [OWNER],
+      endedMembers: [
+        organizationMember({
+          ...ANALYST,
+          organization_member_id: "gone-membership",
+          full_name: "Gone",
+          status: "suspended",
+          ended_reason: "removed_by_admin",
+        }),
+      ],
+    })
+    renderPage(<OrganizationMembersPage />)
+    await screen.findByText("Operator")
+    await actor.click(screen.getByRole("button", { name: "Removed" }))
+    await screen.findByText("Gone")
+
+    await actor.click(
+      within(rowFor("Gone")).getByRole("button", { name: /Actions for/ }),
+    )
+    await actor.click(screen.getByRole("menuitem", { name: /Restore/ }))
+
+    await waitFor(() =>
+      expect(
+        requests.some(
+          (request) =>
+            request.method === "POST" &&
+            request.url.endsWith(
+              "/organizations/me/members/gone-membership/restore",
+            ),
+        ),
+      ).toBe(true),
+    )
+  })
+
+  it("refuses Restore for a membership nobody removed, and says why", async () => {
+    const actor = userEvent.setup()
+    mockApi({
+      members: [OWNER],
+      endedMembers: [
+        organizationMember({
+          ...ANALYST,
+          organization_member_id: "declined-membership",
+          full_name: "Declined Person",
+          status: "suspended",
+          ended_reason: "invitation_declined",
+        }),
+      ],
+    })
+    renderPage(<OrganizationMembersPage />)
+    await screen.findByText("Operator")
+    await actor.click(screen.getByRole("button", { name: "Declined" }))
+    await screen.findByText("Declined Person")
+
+    await actor.click(
+      within(rowFor("Declined Person")).getByRole("button", {
+        name: /Actions for/,
+      }),
+    )
+
+    expect(screen.getByRole("menuitem", { name: /Restore/ })).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    )
+    expect(screen.getByText(/inviting them again/)).toBeInTheDocument()
+  })
+
+  it("offers no ended-membership tab to a member who cannot manage the organization", async () => {
+    mockApi({
+      members: [OWNER, ANALYST],
+      context: organizationContext({ role: "viewer" }),
+    })
+    renderPage(<OrganizationMembersPage />)
+
+    await screen.findByText("Analyst")
+    expect(
+      screen.queryByRole("button", { name: "Removed" }),
+    ).not.toBeInTheDocument()
   })
 
   it("keeps the intro to the essentials and puts the rest behind How roles work", async () => {

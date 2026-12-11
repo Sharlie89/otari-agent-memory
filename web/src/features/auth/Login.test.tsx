@@ -9,7 +9,9 @@ import {
   readSignInReason,
   rememberSignInReason,
 } from "@/features/auth/signInReason"
+import { readReturnTo, rememberReturnTo } from "@/features/auth/signupReturn"
 import { API_ROOT } from "@/shared/api/client"
+import { currentRoute } from "@/shared/helpers/appLocation"
 import { DeploymentProvider } from "@/shared/hooks/useDeployment"
 import { TELEMETRY_EVENTS } from "@/shared/telemetry/events"
 import { bootstrap } from "@/tests/fixtures"
@@ -37,6 +39,7 @@ function Mounted({
   oauthProviders = [],
   openSignup = false,
   organizationOidcEnabled = true,
+  termsUrl = null,
 }: {
   children: React.ReactNode
   signInMethods?: ("master_key" | "password" | "passkey")[]
@@ -45,6 +48,7 @@ function Mounted({
   oauthProviders?: string[]
   openSignup?: boolean
   organizationOidcEnabled?: boolean
+  termsUrl?: string | null
 }) {
   return (
     <AppProviders>
@@ -56,6 +60,7 @@ function Mounted({
           oauth_providers: oauthProviders,
           open_signup: openSignup,
           organization_oidc_enabled: organizationOidcEnabled,
+          terms_url: termsUrl,
         })}
       >
         {children}
@@ -266,7 +271,7 @@ describe("Login", () => {
       </Mounted>,
     )
 
-    // Signup still stands: a member an admin added by address claims it here.
+    // Signup still stands: a member an organization invited claims it here.
     // Asserted before Help opens, because the open popover is a dialog and
     // takes the rest of the page out of the accessibility tree behind it.
     expect(
@@ -383,13 +388,13 @@ describe("Login", () => {
     expect(screen.queryByRole("link", { name: /Set your password/ })).toBeNull()
   })
 
-  it("keeps the mail-only ways in where a send reaches no recipient", () => {
-    // Signup, recovery and a verification resend each only send a message, and
-    // the endpoints behind them accept one on this deployment, so taking the
-    // links away would hide a flow that works.
+  it("takes the mail-only ways in away where a link reaches no mailbox", () => {
+    // Signup, recovery and a verification resend each depend on a link arriving,
+    // and the endpoints behind them refuse on such a deployment, so a link here
+    // would offer a flow the server does not serve.
     render(
       <Mounted
-        mail="sends_only"
+        mail="none"
         openSignup
         signInMethods={["master_key", "password"]}
       >
@@ -397,12 +402,10 @@ describe("Login", () => {
       </Mounted>,
     )
 
+    expect(screen.queryByRole("link", { name: /Create an account/ })).toBeNull()
     expect(
-      screen.getByRole("link", { name: /Create an account/ }),
-    ).toBeInTheDocument()
-    expect(
-      screen.getByRole("link", { name: /Forgot your password/ }),
-    ).toBeInTheDocument()
+      screen.queryByRole("link", { name: /Forgot your password/ }),
+    ).toBeNull()
   })
 
   it("links to the auth-free welcome page", async () => {
@@ -1593,6 +1596,70 @@ describe("Login with a passkey", () => {
       ).toHaveLength(1)
     })
 
+    it("says a provider sign-in accepts the published terms, and carries the acceptance", async () => {
+      // A provider sign-in can create the account, so the notice under the ways
+      // in is what the press accepts; no second terms page follows.
+      const assign = stubNavigation()
+      vi.spyOn(globalThis, "fetch").mockResolvedValue(
+        jsonResponse({
+          authorization_url: "https://accounts.google.com/o/oauth2/v2/auth?x=1",
+          state: "the-state",
+        }),
+      )
+      const user = userEvent.setup()
+
+      render(
+        <Mounted
+          signInMethods={["password"]}
+          oauthProviders={["google"]}
+          termsUrl="https://otari.example.com/terms"
+        >
+          <Harness />
+        </Mounted>,
+      )
+      expect(
+        screen.getByText(/By continuing, you agree to the/),
+      ).toBeInTheDocument()
+      expect(
+        screen.getByRole("link", { name: "Terms of Service" }),
+      ).toHaveAttribute("href", "https://otari.example.com/terms")
+      await user.click(
+        screen.getByRole("button", { name: "Sign in with Google" }),
+      )
+
+      await waitFor(() => expect(assign).toHaveBeenCalled())
+      expect(window.sessionStorage.getItem("otari.oauth.terms-accepted")).toBe(
+        "true",
+      )
+    })
+
+    it("shows no terms notice and claims no acceptance where none are published", async () => {
+      const assign = stubNavigation()
+      window.sessionStorage.setItem("otari.oauth.terms-accepted", "true")
+      vi.spyOn(globalThis, "fetch").mockResolvedValue(
+        jsonResponse({
+          authorization_url: "https://accounts.google.com/o/oauth2/v2/auth?x=1",
+          state: "the-state",
+        }),
+      )
+      const user = userEvent.setup()
+
+      render(
+        <Mounted signInMethods={["password"]} oauthProviders={["google"]}>
+          <Harness />
+        </Mounted>,
+      )
+      expect(screen.queryByText(/you agree to the/)).toBeNull()
+      await user.click(
+        screen.getByRole("button", { name: "Sign in with Google" }),
+      )
+
+      await waitFor(() => expect(assign).toHaveBeenCalled())
+      expect(
+        window.sessionStorage.getItem("otari.oauth.terms-accepted"),
+      ).toBeNull()
+    })
+
     it("stores the state the gateway minted, then leaves for the provider", async () => {
       const assign = stubNavigation()
       const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
@@ -1921,5 +1988,133 @@ describe("Login, provider first", () => {
     expect(
       screen.queryByRole("button", { name: "Sign in with your company (SSO)" }),
     ).not.toBeInTheDocument()
+  })
+})
+
+describe("Login, opened on an app approval", () => {
+  const APPROVAL =
+    "/oauth/authorize?client_id=otari-cli&redirect_uri=http%3A%2F%2F127.0.0.1%2Fcallback&response_type=code&state=abc123"
+
+  // The screen asks the public app endpoint for the name the consent page will
+  // show, and the sign-in itself posts elsewhere, so the stand-in answers by
+  // path. `null` stands for a gateway that does not know this client at all.
+  function answerNetwork(appName: string | null) {
+    return vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      if (String(input).includes("/oauth/apps/clients")) {
+        return appName === null
+          ? new Response(JSON.stringify({ detail: "Unknown app" }), {
+              status: 404,
+              headers: { "Content-Type": "application/json" },
+            })
+          : jsonResponse({ name: appName })
+      }
+      return jsonResponse({ expires_at: "2026-07-30T00:00:00Z" })
+    })
+  }
+
+  beforeEach(() => {
+    window.history.replaceState(null, "", APPROVAL)
+    window.localStorage.clear()
+  })
+
+  afterEach(() => {
+    window.history.replaceState(null, "", "/")
+    vi.restoreAllMocks()
+  })
+
+  it("says which app the sign-in is for", async () => {
+    answerNetwork("Otari CLI")
+    render(
+      <Mounted signInMethods={["password"]} mail="delivers" openSignup>
+        <Login />
+      </Mounted>,
+    )
+
+    expect(
+      await screen.findByText("Sign in to approve Otari CLI."),
+    ).toBeInTheDocument()
+  })
+
+  it("still says what is happening where the gateway does not know the app", async () => {
+    const fetchMock = answerNetwork(null)
+    render(
+      <Mounted signInMethods={["password"]} mail="delivers" openSignup>
+        <Login />
+      </Mounted>,
+    )
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled())
+    expect(screen.getByText("Sign in to approve this app.")).toBeInTheDocument()
+    expect(screen.queryByRole("alert")).toBeNull()
+  })
+
+  it("hands the approval to sign-up, so a new account finishes where it started", () => {
+    answerNetwork("Otari CLI")
+    render(
+      <Mounted signInMethods={["password"]} mail="delivers" openSignup>
+        <Login />
+      </Mounted>,
+    )
+
+    expect(
+      screen.getByRole("link", { name: /Create an account/ }),
+    ).toHaveAttribute(
+      "href",
+      `/signup?returnTo=${encodeURIComponent(APPROVAL)}`,
+    )
+  })
+
+  it("leaves a plain sign-in on the plain sign-up page", () => {
+    window.history.replaceState(null, "", "/")
+    answerNetwork("Otari CLI")
+    render(
+      <Mounted signInMethods={["password"]} mail="delivers" openSignup>
+        <Login />
+      </Mounted>,
+    )
+
+    expect(
+      screen.getByRole("link", { name: /Create an account/ }),
+    ).toHaveAttribute("href", "/signup")
+    expect(screen.getByText("One account for every model.")).toBeInTheDocument()
+  })
+})
+
+describe("Login, after an abandoned sign-up", () => {
+  const APPROVAL =
+    "/oauth/authorize?client_id=otari-cli&redirect_uri=http%3A%2F%2F127.0.0.1%2Fcallback&state=abc123"
+
+  beforeEach(() => {
+    window.history.replaceState(null, "", "/")
+    window.localStorage.clear()
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    window.localStorage.clear()
+  })
+
+  it("lands a later normal sign-in on the home page, not the abandoned approval", async () => {
+    // The visitor started signing up for an approval and never confirmed the
+    // address. The page they were going to must not decide where this
+    // unrelated sign-in ends.
+    rememberReturnTo(`/signup?returnTo=${encodeURIComponent(APPROVAL)}`)
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      jsonResponse({ expires_at: "2026-07-30T00:00:00Z" }),
+    )
+    const user = userEvent.setup()
+    render(
+      <Mounted signInMethods={["password"]}>
+        <Harness />
+      </Mounted>,
+    )
+
+    await user.type(screen.getByLabelText("Email"), "ada@example.com")
+    await user.type(screen.getByLabelText("Password"), "correct-horse")
+    await user.click(screen.getByRole("button", { name: "Sign in" }))
+
+    expect(await screen.findByText("SIGNED IN")).toBeInTheDocument()
+    expect(currentRoute()).toBe("/")
+    expect(readReturnTo()).toBe("")
   })
 })

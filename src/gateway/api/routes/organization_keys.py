@@ -10,7 +10,7 @@ established for usage reads (otari#837), applied to a write surface:
 
 * **Ownership is derived, never accepted.** A key minted here is billed to the
   caller's own attribution row (``users.user_id`` = the identity's UUID as a
-  string, the row ``get_or_create_attribution_user`` mints and the activation
+  string, the row ``ensure_attribution_user`` mints and the activation
   guide already keys on), and every load below carries that owner predicate.
   There is no ``user_id`` parameter, so there is nothing for an escalation to
   travel on, and somebody else's key answers the 404 a nonexistent one does. An
@@ -45,7 +45,7 @@ exactly as it does on the operator surface.
 """
 
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response, status
@@ -61,6 +61,7 @@ from gateway.api.deps import (
     CurrentIdentity,
     DeploymentAdministrationAccessDep,
     OrganizationServiceDep,
+    OrgProviderKeyServiceDep,
     PersonGrowthSignalPortDep,
     get_config,
     get_db,
@@ -68,7 +69,9 @@ from gateway.api.deps import (
 )
 from gateway.api.routes._helpers import database_error
 from gateway.api.routes.keys import (
+    CREATE_EXPIRES_AT_DESCRIPTION,
     CREATE_SCOPES_DESCRIPTION,
+    UPDATE_EXPIRES_AT_DESCRIPTION,
     UPDATE_SCOPES_DESCRIPTION,
     CreateKeyResponse,
     KeyInfo,
@@ -83,14 +86,14 @@ from gateway.exceptions.organizations_exceptions import WorkspaceNotFoundError
 from gateway.models.api_keys import MAX_END_USER_BUDGETS, APIKey
 from gateway.models.tenancy import Organization, Workspace
 from gateway.models.tenancy import User as TenancyUser
-from gateway.models.users import User
 from gateway.ports.growth_signal_port import GrowthAction, GrowthActivationEvent
-from gateway.repositories.users_repository import add_service_key_owner, get_or_create_attribution_user
+from gateway.repositories.users_repository import add_service_key_owner, ensure_attribution_user
 from gateway.schemas.api_keys import FederationRuleCreate, FederationRulePublic
 from gateway.schemas.budgets import EndUserPublic, KeyEndUsersPublic
 from gateway.services.api_keys import (
     DEFAULT_ORGANIZATION_MAX_END_USERS,
     END_USER_SETTINGS,
+    ApiKeyService,
     admit_organization_key,
     organization_key_changes,
     refuse_service_key_flag_change,
@@ -132,7 +135,7 @@ class CreateOwnKeyRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     key_name: str | None = Field(default=None, description="Optional name for the key")
-    expires_at: datetime | None = Field(default=None, description="Optional expiration timestamp")
+    expires_at: datetime | None = Field(default=None, description=CREATE_EXPIRES_AT_DESCRIPTION)
     allowed_models: list[str] | None = Field(
         default=None,
         description="Model allow-list: null = any model your user default allows, [] = deny all, "
@@ -210,7 +213,7 @@ class UpdateOwnKeyRequest(BaseModel):
 
     key_name: str | None = None
     is_active: bool | None = None
-    expires_at: datetime | None = None
+    expires_at: datetime | None = Field(default=None, description=UPDATE_EXPIRES_AT_DESCRIPTION)
     reject_user_mismatch: bool | None = None
     capture_agent_telemetry: bool | None = None
     # Tri-state via model_fields_set: absent = unchanged, null = clear to
@@ -283,6 +286,7 @@ async def create_own_key(
     key_format: ApiKeyFormatPortDep,
     organizations: OrganizationServiceDep,
     budgets: BudgetServiceDep,
+    org_provider_keys: OrgProviderKeyServiceDep,
 ) -> CreateKeyResponse:
     """Create an API key owned by the caller, in a workspace they may see.
 
@@ -290,7 +294,9 @@ async def create_own_key(
     caller's own attribution user, the key is always budget-enforced, and the
     workspace must be visible to the caller (a member of it, or an organization
     owner/admin, who see every workspace). A viewer of the workspace is refused
-    with 403. The secret is returned once.
+    with 403. The secret is returned once. Where the deployment sets
+    ``max_api_key_lifetime_days``, the key needs an expiry no later than its creation plus
+    that many days, and a later one, or none, is refused with 400.
 
     A service key is the organization's rather than the caller's: only an
     organization owner or admin may create one, its end-user budgets must be
@@ -350,40 +356,42 @@ async def create_own_key(
         user=identity, organization_id=organization.id, workspace_id=workspace_id, revoking=False
     )
 
+    key_slugs = await org_provider_keys.slug_providers(organization.id)
     try:
-        allowed_models = validate_allowed_models(config, request.allowed_models, organization_id=organization.id)
+        allowed_models = validate_allowed_models(
+            config, request.allowed_models, organization_id=organization.id, key_slugs=key_slugs
+        )
         allowed_tools = validate_allowed_tools(config, request.allowed_tools)
-        scopes = KeyScopeSet.checked(request.scopes, is_service_key=request.is_service_key)
+        scopes = KeyScopeSet.checked(request.scopes, is_service_key=request.is_service_key).member_grantable()
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
-    # ``get_or_create_attribution_user`` revives a soft-deleted row. That is what
-    # the membership paths calling it want (re-adding a member must find their
-    # existing owner, not mint a second one) and the wrong answer here.
     # ``DELETE /api/v1/users`` is the operator's revocation of a spend identity: it
     # soft-deletes the row and deactivates every key it holds, and the data plane
-    # then refuses a request whose owner is deleted. Reviving it is therefore
-    # restoring spend, which is not a member's to do for themselves, so this
+    # then refuses a request whose owner is deleted. Restoring spend is not a
+    # member's to do for themselves, so the row is never revived here and this
     # refuses where ``POST /api/v1/keys`` refuses the same owner.
-    revoked = (await db.execute(select(User.deleted_at).where(User.user_id == str(identity.id)))).scalar_one_or_none()
-    if revoked is not None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Your spend identity has been deactivated on this deployment; ask an operator to restore it.",
-        )
-
-    owner = await get_or_create_attribution_user(
+    owner = await ensure_attribution_user(
         db,
         user_id=str(identity.id),
         alias=identity.full_name or identity.email,
     )
+    if owner.deleted_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Your spend identity has been deactivated on this deployment; ask an operator to restore it.",
+        )
     # A key must not grant more than its user's default, the same narrow-only
     # rule the operator surface enforces; here the user is always the caller.
     # A catalog ID stands for the offerings that default covers.
     if owner.allowed_models is not None:
         try:
             allowed_models = validate_allowed_models(
-                config, request.allowed_models, organization_id=organization.id, within=owner.allowed_models
+                config,
+                request.allowed_models,
+                organization_id=organization.id,
+                within=owner.allowed_models,
+                key_slugs=key_slugs,
             )
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
@@ -404,6 +412,9 @@ async def create_own_key(
         owner = add_service_key_owner(db, alias=request.key_name or "Service key", creator=owner)
 
     api_key = key_format.mint()
+    # The deployment's key lifetime limit, if set, is measured from the ``created_at`` stored.
+    created_at = datetime.now(UTC)
+    expires_at = ApiKeyService.check_new_key_expiry(config, request.expires_at, created_at=created_at)
     db_key = APIKey(
         id=str(uuid.uuid4()),
         workspace_id=workspace_id,
@@ -412,7 +423,8 @@ async def create_own_key(
         key_suffix=key_suffix(api_key),
         key_name=request.key_name,
         user_id=owner.user_id,
-        expires_at=request.expires_at,
+        created_at=created_at,
+        expires_at=expires_at,
         allowed_models=allowed_models,
         allowed_tools=allowed_tools,
         scopes=scopes,
@@ -440,6 +452,7 @@ async def create_own_key(
             user_id=identity.id,
             email=identity.email,
             organization_id=organization.id,
+            details={"origin": "dashboard"},
         )
     if first_key and growth is not None and identity.email is not None:
         # Skipped for an identity with no address, which is the bootstrap
@@ -507,8 +520,15 @@ async def update_own_key(
     api_keys: ApiKeyServiceDep,
     organizations: OrganizationServiceDep,
     budgets: BudgetServiceDep,
+    org_provider_keys: OrgProviderKeyServiceDep,
 ) -> KeyInfo:
-    """Update one of the caller's own API keys, or one of the organization's service keys for an owner or admin."""
+    """Update one of the caller's own API keys, or one of the organization's service keys for an owner or admin.
+
+    Where the deployment sets ``max_api_key_lifetime_days``, an ``expires_at`` later than
+    the key's creation plus that many days, and later than the expiry it holds, is refused
+    with 400, as is clearing an expiry the key has. A key with no expiry may be given one at
+    most that many days from now.
+    """
     fields = request.model_fields_set
     switching_off = fields == {"is_active"} and request.is_active is False
     organization, key = await _load_own_writable_key(db, organizations, identity, key_id, revoking=switching_off)
@@ -524,6 +544,7 @@ async def update_own_key(
         changes["is_active"] = request.is_active
     if request.scopes is not None:
         try:
+            # Which operator-only scopes it may keep is decided against the key as ``update_owned`` locks it.
             changes["scopes"] = KeyScopeSet.checked(request.scopes, is_service_key=key.is_service_key)
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
@@ -539,7 +560,14 @@ async def update_own_key(
     )
 
     try:
-        await api_keys.update_owned(config, key, changes, owner_id=str(key.user_id), organization_id=organization.id)
+        await api_keys.update_owned(
+            config,
+            key,
+            changes,
+            owner_id=str(key.user_id),
+            organization_id=organization.id,
+            key_slugs=await org_provider_keys.slug_providers(organization.id),
+        )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except DATABASE_ERRORS as exc:

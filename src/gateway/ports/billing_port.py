@@ -26,6 +26,7 @@ cannot be confused at a call site.
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import timedelta
 from decimal import Decimal
 from types import MappingProxyType
 from typing import Protocol
@@ -60,6 +61,61 @@ class ToolUse:
 
 NO_TOOLS: Mapping[str, ToolUse] = MappingProxyType({})
 """The ``tools`` of a charge that pays for no gateway-run tool call."""
+
+
+@dataclass(frozen=True)
+class InvocationFacts:
+    """What the gateway can tell about a request from the structure of its body, whatever its funding.
+
+    Read from content types, MIME types and field names, never from prompt text.
+    """
+
+    operation: str = "unknown"
+    """The endpoint the request arrived on, as the usage log labels it."""
+    input_kinds: frozenset[str] = frozenset()
+    """What the request sends: ``text``, ``image``, ``audio``, ``video``, ``file`` or ``unknown``."""
+    output_modalities: frozenset[str] = frozenset()
+    """What the request asks to receive back."""
+    complete: bool = False
+    """Whether the gateway could see everything the request sends."""
+    choices: int = 1
+    """How many completions the request asks for."""
+    declares_tools: bool = False
+    """Whether the request declares a tool, server, or tool header the gateway or the provider would run."""
+
+
+UNKNOWN_INVOCATION = InvocationFacts()
+"""The facts of a request nothing classified, which a port reads as one it should not sponsor."""
+
+
+@dataclass(frozen=True)
+class SponsorshipRequest:
+    """What a port is told about a request whose organization may not be able to pay for it."""
+
+    organization_id: uuid.UUID
+    actor_user_id: uuid.UUID | None
+    api_key_id: str | None
+    requested_model: str
+    prompt_chars: int
+    """The size of the prompt, counted the way the request's budget estimate counts it."""
+    invocation: InvocationFacts
+
+
+@dataclass(frozen=True)
+class Sponsorship:
+    """The terms a port serves a request on when its organization cannot pay for it."""
+
+    model: str
+    """The selector served in place of the one the caller named. It is one the deployment pays for."""
+    max_output_tokens: int
+    """The most the response may write, which replaces whatever the caller asked for.
+
+    A Messages request's ``thinking`` is dropped with it, since its budget must stay under the cap.
+    """
+    max_prompt_chars: int
+    """The most input the terms cover."""
+    claim: str
+    """An opaque handle the port is handed back at :meth:`BillingPort.claim_sponsorship`."""
 
 
 class InsufficientFundsError(Exception):
@@ -103,6 +159,7 @@ class BillingPort(Protocol):
         billed: BilledModel | None,
         tools: frozenset[str],
         actor_user_id: uuid.UUID | None,
+        api_key_id: str | None = None,
     ) -> None:
         """Refuse unless the organization has funds paid in that can pay for ``billed``.
 
@@ -119,6 +176,8 @@ class BillingPort(Protocol):
         for a model's call. ``actor_user_id`` is the
         user :meth:`charge` will attribute the call to, so funds that pay for
         one member alone are judged for the member they would pay for.
+        ``api_key_id`` is the key the call is made with, as :meth:`charge` takes
+        it, so funds whose terms differ by key are judged for that key.
 
         Raises:
             InsufficientFundsError: If the organization has no funds paid in.
@@ -157,8 +216,44 @@ class BillingPort(Protocol):
         """
         ...
 
-    async def hold(self, *, organization_id: uuid.UUID, amount: Decimal) -> None:
-        """Claim ``amount`` against the organization's unheld funds.
+    async def hold_for_call(
+        self,
+        *,
+        organization_id: uuid.UUID,
+        amount: Decimal,
+        billed: BilledModel,
+        actor_user_id: uuid.UUID | None,
+        api_key_id: str | None,
+        lasts: timedelta,
+        hold_id: str,
+    ) -> Decimal:
+        """Claim what a model's call admitted by :meth:`require_funds_on_deposit` is estimated to charge.
+
+        Returns the amount held under ``hold_id``, a name the caller chose and
+        no other hold shares, which the caller ends with :meth:`release_hold`
+        once the call is charged or fails, and zero when nothing was held: funds
+        that pay for the call without the organization's money (a plan, say)
+        need no hold. Without one, every concurrent call passes the deposit gate
+        on the same funds, so a call whose charge lands long after it is
+        admitted (a video, a batch) could run up any amount before the first is
+        charged. ``billed``, ``actor_user_id`` and ``api_key_id`` are as at
+        :meth:`require_funds_on_deposit`.
+
+        A hold its caller has not released within ``lasts`` is released by the
+        adapter, which then lands nothing for a :meth:`release_hold` of it that
+        arrives later. A caller that gives up on a call past ``lasts`` (the job
+        settlement sweeps do, after a week) leaves its hold to this rule.
+
+        An adapter that does not override it holds nothing.
+
+        Raises:
+            InsufficientFundsError: If the unheld funds cannot cover ``amount``.
+
+        """
+        return Decimal("0")
+
+    async def hold(self, *, organization_id: uuid.UUID, amount: Decimal, hold_id: str) -> None:
+        """Claim ``amount`` against the organization's unheld funds, under ``hold_id`` as at :meth:`hold_for_call`.
 
         Decided and claimed as one step, so overlapping requests cannot both be
         served on the same funds. Every hold is ended by :meth:`release_hold`,
@@ -170,14 +265,14 @@ class BillingPort(Protocol):
         """
         ...
 
-    async def release_hold(self, *, organization_id: uuid.UUID, amount: Decimal) -> None:
-        """Return a hold of ``amount`` to the organization's unheld funds.
+    async def release_hold(self, *, organization_id: uuid.UUID, amount: Decimal, hold_id: str) -> None:
+        """Return the hold named ``hold_id``, of ``amount``, to the organization's unheld funds.
 
-        Not idempotent: whoever placed a hold decides once that it is over, and
-        exactly one release lands for it. A release rolled back with the
-        caller's session never landed, and the caller releases that hold again,
-        so an adapter writes the release on the session and nowhere a rollback
-        cannot reach.
+        Idempotent: a release of a hold the adapter no longer holds (one already
+        released, one it let lapse, or one whose commit never landed) lands
+        nothing, so a caller that cannot tell whether its hold or an earlier
+        release committed releases it again. An adapter writes the release on
+        the caller's session, so a release rolled back with it never landed.
         """
         ...
 
@@ -191,6 +286,8 @@ class BillingPort(Protocol):
         description: str | None = None,
         actor_user_id: uuid.UUID | None = None,
         api_key_id: str | None = None,
+        idempotency_key: str | None = None,
+        sponsored: bool = False,
     ) -> None:
         """Charge ``amount`` for a request already served on ``billed``.
 
@@ -209,5 +306,63 @@ class BillingPort(Protocol):
         ``description``, ``actor_user_id`` and ``api_key_id`` attribute the
         charge, so an adapter that keeps a ledger can trace it back to the
         request that incurred it.
+
+        A charge under an ``idempotency_key`` already charged lands nothing, so
+        a caller that cannot tell whether its settlement committed settles it
+        again under the same key. ``None`` charges every time.
+
+        ``sponsored`` is passed, and only ever as ``True``, for a request served
+        on terms this port offered at :meth:`sponsor_request`, so a port that
+        never offers any is never called with it. Such a charge always carries
+        an ``idempotency_key`` of its own. A port whose ``charge`` takes neither
+        ``sponsored`` nor ``**kwargs`` is never put on terms: the gateway reads
+        the signature before it asks for them, since a charge that fails once
+        the response is served cannot be taken back.
         """
         ...
+
+    async def offers_sponsorship(self) -> bool:
+        """Whether this port may offer terms at :meth:`sponsor_request` at all.
+
+        Asked before the gateway reads a request's body for what it sends, so a
+        port that offers nothing, which is every port by default, costs a
+        request nothing.
+        """
+        return False
+
+    async def sponsor_request(self, request: SponsorshipRequest) -> Sponsorship | None:
+        """Offer terms for a request its organization cannot otherwise pay for, or ``None``.
+
+        Claims nothing: several concurrent requests may be offered the same
+        terms, and :meth:`claim_sponsorship` decides which one is served. The
+        gateway accepts the terms only for a request it can serve on them,
+        so a port answers from the organization alone and never from the
+        request's body. It asks only for a request whose own model the
+        deployment would pay for: one its caller's own credential serves is
+        never put on terms.
+        """
+        return None
+
+    async def claim_sponsorship(
+        self, *, organization_id: uuid.UUID, claim: str, request_id: str | None, worst_case: Decimal
+    ) -> None:
+        """Consume ``claim`` for ``request_id``, refusing unless it is still available.
+
+        ``worst_case`` is the most the request can cost, at the dearest
+        candidate it could be served on, so a port holding a ceiling can refuse a
+        claim that would exceed it without consuming it.
+
+        Raises:
+            InsufficientFundsError: If the claim was consumed already, or its
+                worst case exceeds what the port funds.
+
+        """
+        raise InsufficientFundsError(Decimal("0"))
+
+    async def release_sponsorship(self, *, organization_id: uuid.UUID, claim: str, request_id: str | None) -> None:
+        """Return ``claim`` when ``request_id`` produced nothing billable. Idempotent.
+
+        Only the request that consumed a claim can release it, so a retry or a
+        replay releases nothing of another's.
+        """
+        return None

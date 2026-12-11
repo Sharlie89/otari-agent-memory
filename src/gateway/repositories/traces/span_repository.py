@@ -2,6 +2,7 @@
 
 import uuid
 from collections.abc import Collection, Sequence
+from datetime import datetime
 from typing import Any, Never
 
 from sqlalchemy import ColumnElement, Select, exists, func, select, tuple_, update
@@ -27,6 +28,11 @@ def has_span_on_models(
     return exists().where(
         TraceSpan.workspace_id == workspace_id, TraceSpan.trace_id == trace_id, TraceSpan.model.in_(list(models))
     )
+
+
+def traces_of_request(request_id: str) -> Select[uuid.UUID, str]:
+    """The keys of the traces holding a gateway request's spans, for an outer query to narrow by its scope."""
+    return select(TraceSpan.workspace_id, TraceSpan.trace_id).where(TraceSpan.request_id == request_id)
 
 
 def holding_content(workspace_id: uuid.UUID, limit: int) -> Select[uuid.UUID, str, str]:
@@ -99,16 +105,43 @@ class SpanRepository(BaseRepository[TraceSpan, Never, Never]):
         )
         return result.scalars().all()
 
-    async def trace_of_request(self, workspace_ids: Collection[uuid.UUID] | None, request_id: str) -> TraceKey | None:
-        """Return the key of the trace holding a gateway request's spans, or None when none is stored.
+    async def private_traces(self, keys: Collection[tuple[uuid.UUID, str]]) -> set[tuple[uuid.UUID, str]]:
+        """Which of ``keys``, as ``(workspace, trace)``, hold a model request served inside an attested enclave."""
+        if not keys:
+            return set()
+        result = await self.db.execute(
+            select(TraceSpan.workspace_id, TraceSpan.trace_id)
+            .where(
+                tuple_(TraceSpan.workspace_id, TraceSpan.trace_id).in_(list(keys)),
+                TraceSpan.kind == "llm",
+                TraceSpan.attributes["otari.private_inference"].as_boolean().is_(True),
+            )
+            .distinct()
+        )
+        return {(row.workspace_id, row.trace_id) for row in result}
 
-        ``workspace_ids`` is the read's scope: None is every workspace, an empty set none.
+    async def models_of(self, keys: Collection[TraceKey]) -> list[tuple[uuid.UUID, str, str, int, datetime | None]]:
+        """Each model id these traces' spans name, with the tokens those spans carried and when it was first used.
+
+        One grouped read for the whole page, seeking on the ``(workspace_id, trace_id)``
+        prefix of ``ix_trace_spans_trace_start``. Every span that names a model counts,
+        a failed attempt included, as the list's model filter matches it.
         """
-        conditions = [TraceSpan.request_id == request_id]
-        if workspace_ids is not None:
-            if not workspace_ids:
-                return None
-            conditions.append(TraceSpan.workspace_id.in_(list(workspace_ids)))
-        result = await self.db.execute(select(TraceSpan.workspace_id, TraceSpan.trace_id).where(*conditions).limit(1))
-        row = result.first()
-        return (row[0], row[1]) if row is not None else None
+        if not keys:
+            return []
+        tokens = func.sum(func.coalesce(TraceSpan.input_tokens, 0) + func.coalesce(TraceSpan.output_tokens, 0))
+        result = await self.db.execute(
+            select(
+                TraceSpan.workspace_id,
+                TraceSpan.trace_id,
+                TraceSpan.model,
+                tokens,
+                func.min(func.coalesce(TraceSpan.start_time, TraceSpan.end_time)),
+            )
+            .where(
+                tuple_(TraceSpan.workspace_id, TraceSpan.trace_id).in_(sorted(keys)),
+                TraceSpan.model.is_not(None),
+            )
+            .group_by(TraceSpan.workspace_id, TraceSpan.trace_id, TraceSpan.model)
+        )
+        return [(row[0], row[1], str(row[2]), int(row[3] or 0), row[4]) for row in result.all()]

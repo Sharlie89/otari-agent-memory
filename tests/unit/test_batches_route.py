@@ -1,12 +1,15 @@
 """Unit tests for batch route Pydantic request models and helpers."""
 
+import logging
 import uuid
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.api.routes.batches import (
     BatchRequestItem,
@@ -15,6 +18,8 @@ from gateway.api.routes.batches import (
     _authorize_record,
     _lifecycle_workspace_id,
 )
+from gateway.log_config import logger as gateway_logger
+from gateway.services.batch_service import record_batch
 
 
 class TestBatchRequestItem:
@@ -176,16 +181,19 @@ class TestAuthorizeRecord:
 
         assert exc_info.value.status_code == 404
 
-    def test_a_batch_predating_the_workspace_column_falls_back_to_the_user_check(self) -> None:
-        """NULL workspace is an unmigrated batch, not a foreign one.
-
-        The same tolerance the metadata-anchored fallback already extends a
-        record-less batch: there is nothing to compare against, so the owner
-        check is the whole check.
-        """
+    def test_a_record_with_no_workspace_is_refused_to_its_own_user(self) -> None:
+        """NULL workspace names nothing to match, so only the master key reaches it (otari#787)."""
         record = SimpleNamespace(user_id="user-1", workspace_id=None)
-        api_key = SimpleNamespace(user_id="user-1", workspace_id=_OTHER_WORKSPACE)
-        _authorize_record(record, "batch-1", api_key=api_key, is_master_key=False)  # type: ignore[arg-type]
+        api_key = SimpleNamespace(user_id="user-1", workspace_id=_WORKSPACE)
+
+        with pytest.raises(HTTPException) as exc_info:
+            _authorize_record(record, "batch-1", api_key=api_key, is_master_key=False)  # type: ignore[arg-type]
+
+        assert exc_info.value.status_code == 404
+
+    def test_a_record_with_no_workspace_is_open_to_the_master_key(self) -> None:
+        record = SimpleNamespace(user_id="user-1", workspace_id=None)
+        _authorize_record(record, "batch-1", api_key=None, is_master_key=True)  # type: ignore[arg-type]
 
     def test_no_api_key_is_refused(self) -> None:
         record = SimpleNamespace(user_id="the-owner", workspace_id=_WORKSPACE)
@@ -207,11 +215,28 @@ class TestAuthorizeLegacyBatch:
         batch = SimpleNamespace(metadata={"otari_user_id": "someone-else"})
         _authorize_legacy_batch(batch, "batch-1", api_key=None, is_master_key=True)  # type: ignore[arg-type]
 
-    def test_a_batch_with_no_marker_is_authorized_for_any_caller(self) -> None:
-        """Batches predating the ownership marker, or from a provider that
-        does not round-trip metadata, stay reachable by any authenticated key."""
+    def test_a_batch_with_no_marker_is_refused_with_404(self) -> None:
+        """A batch naming no owner belongs to nobody, so only the master key reaches it (otari#787)."""
         batch = SimpleNamespace(metadata=None)
         api_key = SimpleNamespace(user_id="anyone")
+
+        with pytest.raises(HTTPException) as exc_info:
+            _authorize_legacy_batch(batch, "batch-1", api_key=api_key, is_master_key=False)  # type: ignore[arg-type]
+
+        assert exc_info.value.status_code == 404
+
+    def test_a_batch_with_other_metadata_but_no_marker_is_refused_with_404(self) -> None:
+        batch = SimpleNamespace(metadata={"team": "ml-ops"})
+        api_key = SimpleNamespace(user_id="anyone")
+
+        with pytest.raises(HTTPException) as exc_info:
+            _authorize_legacy_batch(batch, "batch-1", api_key=api_key, is_master_key=False)  # type: ignore[arg-type]
+
+        assert exc_info.value.status_code == 404
+
+    def test_a_matching_marker_is_authorized(self) -> None:
+        batch = SimpleNamespace(metadata={"otari_user_id": "user-1"})
+        api_key = SimpleNamespace(user_id="user-1")
         _authorize_legacy_batch(batch, "batch-1", api_key=api_key, is_master_key=False)  # type: ignore[arg-type]
 
     def test_a_mismatched_marker_is_refused_with_404(self) -> None:
@@ -222,3 +247,65 @@ class TestAuthorizeLegacyBatch:
             _authorize_legacy_batch(batch, "batch-1", api_key=api_key, is_master_key=False)  # type: ignore[arg-type]
 
         assert exc_info.value.status_code == 404
+
+
+class TestRecordBatch:
+    """The ownership record of a batch the provider accepted: tried twice, never failing the request."""
+
+    @staticmethod
+    async def _record(session: AsyncMock) -> bool:
+        return await record_batch(
+            session,
+            batch_id="batch-1",
+            provider="openai",
+            user_id="owner",
+            api_key_id=None,
+            model="gpt-4o",
+            deployment_paid=True,
+        )
+
+    @staticmethod
+    def _session(*, landed: bool = False) -> AsyncMock:
+        session = AsyncMock(spec=AsyncSession)
+        found = MagicMock()
+        found.scalar_one_or_none.return_value = object() if landed else None
+        session.execute.return_value = found
+        return session
+
+    @pytest.mark.asyncio
+    async def test_a_write_that_fails_once_is_tried_again(self) -> None:
+        session = self._session()
+        session.commit.side_effect = [OperationalError("INSERT", {}, Exception("down")), None]
+
+        assert await self._record(session) is True
+        assert session.add.call_count == 2
+        assert session.add.call_args.args[0].deployment_paid is True
+
+    @pytest.mark.asyncio
+    async def test_a_write_whose_commit_landed_before_it_raised_is_not_written_again(self) -> None:
+        session = self._session(landed=True)
+        session.commit.side_effect = OperationalError("COMMIT", {}, Exception("connection lost"))
+
+        assert await self._record(session) is True
+        assert session.add.call_count == 1
+
+    @pytest.mark.asyncio
+    async def test_a_write_that_fails_twice_is_reported_without_its_message(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        session = self._session()
+        session.commit.side_effect = OperationalError("INSERT 'sk-leak'", {}, Exception("sk-leak"))
+        # The gateway logger does not propagate, so caplog sees it only with its handler attached.
+        gateway_logger.addHandler(caplog.handler)
+        try:
+            with caplog.at_level(logging.WARNING, logger=gateway_logger.name):
+                assert await self._record(session) is False
+        finally:
+            gateway_logger.removeHandler(caplog.handler)
+
+        assert session.commit.await_count == 2
+        attempts = [record for record in caplog.records if "batch-1" in record.getMessage()]
+        assert len(attempts) == 2
+        assert all(record.exc_info is None and record.exc_text is None for record in attempts)
+        assert "sk-leak" not in caplog.text
+        assert "Traceback" not in caplog.text

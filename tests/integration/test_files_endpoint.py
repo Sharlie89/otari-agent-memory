@@ -98,6 +98,49 @@ def test_upload_too_large_rejected(
     assert resp.status_code == 413
 
 
+def test_a_full_workspace_refuses_uploads_until_a_file_is_deleted(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    tmp_file_store: None,
+    test_config: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(test_config, "files_workspace_max_files", 1)
+    monkeypatch.setattr(test_config, "files_workspace_max_bytes", 8)
+
+    def upload(payload: bytes) -> Any:
+        return client.post(
+            f"{API_ROOT}/files", headers=api_key_header, files={"file": ("a.txt", payload, "text/plain")}
+        )
+
+    first = upload(b"abcd")
+    assert first.status_code == 200, first.text
+    full = upload(b"efgh")
+    assert full.status_code == 413
+    assert "storage limit" in full.json()["detail"]
+    # The refused upload deleted nothing.
+    kept = client.get(f"{API_ROOT}/files/{first.json()['id']}/content", headers=api_key_header)
+    assert kept.status_code == 200
+    assert kept.content == b"abcd"
+
+    assert client.delete(f"{API_ROOT}/files/{first.json()['id']}", headers=api_key_header).status_code == 200
+    assert upload(b"x" * 9).status_code == 413
+    assert upload(b"efgh").status_code == 200
+
+
+def test_an_upload_cannot_claim_the_code_execution_output_purpose(
+    client: TestClient, api_key_header: dict[str, str], tmp_file_store: None
+) -> None:
+    resp = client.post(
+        f"{API_ROOT}/files",
+        headers=api_key_header,
+        data={"purpose": "code_execution_output"},
+        files={"file": ("a.txt", b"abcd", "text/plain")},
+    )
+    assert resp.status_code == 400
+    assert "reserved" in resp.json()["detail"]
+
+
 def test_upload_body_over_the_route_limit_is_refused_before_parsing(
     client: TestClient,
     api_key_header: dict[str, str],
@@ -517,6 +560,85 @@ def test_a_file_id_the_caller_cannot_reach_is_a_400_naming_it(
 
     assert resp.status_code == 400, resp.text
     assert "file-nope" in resp.text
+    mock_acompletion.assert_not_called()
+
+
+def test_a_deeply_nested_file_id_is_refused_through_the_chat_route(
+    client: TestClient, api_key_header: dict[str, str], tmp_file_store: None
+) -> None:
+    """A payload nested until the walk would overflow the stack is refused rather than forwarded."""
+    nested: Any = {"type": "function_call_output", "call_id": "call_1", "output": [{"type": "text", "text": "deep"}]}
+    for _ in range(1200):
+        nested = {"type": "function_call_output", "call_id": "call_1", "output": [nested]}
+
+    mock_acompletion = AsyncMock(return_value=_make_completion())
+    body = {
+        "model": "ollama:llama3",
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "and"},
+                    {"type": "function_call_output", "call_id": "call_x", "output": [nested]},
+                    {"type": "file", "file": {"file_id": "file-nope"}},
+                ],
+            }
+        ],
+    }
+    with patch("gateway.api.routes.chat.acompletion", new=mock_acompletion):
+        resp = client.post(f"{API_ROOT}/chat/completions", headers=api_key_header, json=body)
+
+    assert resp.status_code >= 500, resp.text
+    mock_acompletion.assert_not_called()
+
+
+def test_a_normalizer_failure_refuses_rather_than_forwarding_the_file_id(
+    client: TestClient, api_key_header: dict[str, str], tmp_file_store: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pass that cannot finish must not hand the provider the caller's own file id."""
+
+    async def broken(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("the walk stopped")
+
+    monkeypatch.setattr("gateway.services.content_normalizer._normalize_block", broken)
+
+    mock_acompletion = AsyncMock(return_value=_make_completion())
+    body = {
+        "model": "ollama:llama3",
+        "messages": [{"role": "user", "content": [{"type": "file", "file": {"file_id": "file-nope"}}]}],
+    }
+    with patch("gateway.api.routes.chat.acompletion", new=mock_acompletion):
+        resp = client.post(f"{API_ROOT}/chat/completions", headers=api_key_header, json=body)
+
+    assert resp.status_code >= 500, resp.text
+    mock_acompletion.assert_not_called()
+
+
+def test_a_files_store_error_refuses_rather_than_forwarding_the_file_id(
+    client: TestClient, api_key_header: dict[str, str], tmp_file_store: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A lookup that raises is refused through the real classification, at the top level and under a tool result."""
+
+    async def broken_lookup(self: Any, file_id: str, scope: Any) -> None:
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr("gateway.services.files.FileService.staged_upload", broken_lookup)
+
+    mock_acompletion = AsyncMock(return_value=_make_completion())
+    block: dict[str, Any] = {"type": "file", "file": {"file_id": "file-nope"}}
+    for content in (
+        [block],
+        [{"type": "tool_result", "tool_use_id": "toolu_01", "content": [block]}],
+    ):
+        with patch("gateway.api.routes.chat.acompletion", new=mock_acompletion):
+            resp = client.post(
+                f"{API_ROOT}/chat/completions",
+                headers=api_key_header,
+                json={"model": "ollama:llama3", "messages": [{"role": "user", "content": content}]},
+            )
+
+        assert resp.status_code >= 500, resp.text
+
     mock_acompletion.assert_not_called()
 
 

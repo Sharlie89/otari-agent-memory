@@ -129,7 +129,7 @@ _MAX_SESSION_TTL_S = 3600.0
 _DEFAULT_PURPOSE_HINT = (
     "Prefer `code_execution` for any computation, data analysis, date "
     "arithmetic, statistics, or anything that benefits from exact output. "
-    "Python with numpy/pandas/scipy/sympy/matplotlib pre-installed. Files the "
+    "Python with the packages installed in its environment. Files the "
     "user attached are in the working directory under their own names. A file "
     "you write there comes back with a file_id; give the user that file_id so "
     "they can download it."
@@ -498,7 +498,7 @@ class SandboxBackend:
                     "sandbox output %r skipped: over the %d byte budget left for this call", filename, budget
                 )
                 continue
-            except Exception as exc:  # noqa: BLE001 — a storage failure must not fail the run
+            except Exception as exc:  # noqa: BLE001 - a storage failure must not fail the run
                 logger.warning("sandbox output %r could not be stored: %s", filename, exc)
                 continue
             if stored is None:
@@ -624,11 +624,11 @@ class SandboxBackend:
             return TOOL_BUDGET_EXCEEDED_TEXT
         try:
             result, block, file_ids = await self._exec_tool(code, language)
-        except Exception:
+        except Exception as exc:
             self._executions.append(CodeExecution(code=code, result=None))
             if self._tally is not None:
                 self._tally.record_failure(CODE_EXECUTION_TOOL_NAME)
-            self._spans.record(started, ok=False, arguments=arguments)
+            self._spans.record(started, ok=False, arguments=arguments, error_type=type(exc).__name__)
             raise
         self._executions.append(CodeExecution(code=code, result=block, file_ids=file_ids))
         if self._tally is not None:

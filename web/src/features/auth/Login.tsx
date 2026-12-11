@@ -24,7 +24,7 @@ import {
   startOAuthSignIn,
 } from "@/shared/api/client"
 import { currentRoute } from "@/shared/helpers/appLocation"
-import { mailCanSend } from "@/shared/helpers/bootstrap"
+import { mailDelivers } from "@/shared/helpers/bootstrap"
 import {
   PasskeyCancelledError,
   supportsPasskeys,
@@ -42,6 +42,11 @@ import {
   AuthOrRule,
   AuthProviderRows,
 } from "./AuthProviderButtons"
+import {
+  approvalInRoute,
+  approvalSignInReason,
+  useApprovalAppName,
+} from "./appApproval"
 import { LoginPageShell } from "./LoginPageShell"
 import {
   type OAuthProvider,
@@ -58,6 +63,8 @@ import {
 } from "./signInAddress"
 import { forgetSignInNotice, readSignInNotice } from "./signInNotice"
 import { forgetSignInReason } from "./signInReason"
+import { forgetReturnTo } from "./signupReturn"
+import { TermsNotice } from "./TermsNotice"
 
 /** Whether the primary pointer is a mouse or a trackpad rather than a finger. */
 function hasFinePointer(): boolean {
@@ -264,8 +271,9 @@ export function Login() {
     oauth_providers,
     open_signup,
     organization_oidc_enabled,
+    terms_url,
   } = useDeployment()
-  const canSendMail = mailCanSend(mail)
+  const canSendMail = mailDelivers(mail)
   const offersPasswordForm = sign_in_methods.includes("password")
   const offersMasterKeyForm = sign_in_methods.includes("master_key")
   // Both are published whenever a member holds a password on a deployment its
@@ -318,10 +326,21 @@ export function Login() {
   const [notice] = useState(readSignInNotice)
   // Why a page sent the visitor here (an invitation), said as the description.
   const reason = useSignInReason()
+  // The route this screen was opened at, read once. It is also the destination
+  // after a sign-in: `login()` only flips the session, and `DeploymentRoot`
+  // then renders whatever page the URL names, which is how an approval link
+  // survives signing in without a redirect of its own.
+  const [route] = useState(currentRoute)
+  const approval = approvalInRoute(route)
+  const approvalAppName = useApprovalAppName(route)
   useEffect(() => {
     forgetSignInAddress()
     forgetSignInNotice()
     forgetSignInReason()
+    // A sign-in is starting. Where it lands is this screen's own URL, so any
+    // page a sign-up remembered is either already in the address bar (the
+    // approval this screen is showing) or belongs to a visit that is over.
+    forgetReturnTo()
   }, [])
   const [email, setEmail] = useState(prefilledEmail)
   const [password, setPassword] = useState("")
@@ -634,7 +653,10 @@ export function Login() {
       }
       // The sign-in screen renders in place of whatever page was asked for,
       // so this route is the link the person followed.
-      rememberOAuthState(started.state, { returnRoute: currentRoute() })
+      rememberOAuthState(started.state, {
+        returnRoute: currentRoute(),
+        termsAccepted: terms_url !== null,
+      })
       window.location.assign(started.authorizationUrl)
     } catch (caught) {
       recordEvent(TELEMETRY_EVENTS.LOGIN_FAILED, {
@@ -718,10 +740,12 @@ export function Login() {
         <div className="flex flex-col gap-1.5 text-center">
           <h1 className={HEADING}>Sign in to Otari</h1>
           <p className="text-sm text-pretty text-muted">
-            {reason ??
-              (usesPassword
-                ? "One account for every model."
-                : "Sign in with your master key to browse models, set pricing, and manage settings.")}
+            {approval
+              ? approvalSignInReason(approvalAppName)
+              : (reason ??
+                (usesPassword
+                  ? "One account for every model."
+                  : "Sign in with your master key to browse models, set pricing, and manage settings."))}
           </p>
         </div>
 
@@ -1008,6 +1032,7 @@ export function Login() {
           {organization_oidc_enabled && (
             <div className="pt-3">
               <SsoEntry
+                termsAccepted={terms_url !== null}
                 isDisabled={
                   isSubmitting ||
                   isSigningOut ||
@@ -1017,10 +1042,22 @@ export function Login() {
               />
             </div>
           )}
+          {terms_url !== null &&
+          (oauthProviders.length > 0 || organization_oidc_enabled) ? (
+            <div className="pt-4">
+              <TermsNotice termsUrl={terms_url} action="continuing" />
+            </div>
+          ) : null}
         </div>
         <div className="otari-auth-actions flex flex-wrap items-center justify-between gap-x-4 border-t border-border pt-2">
           {offersSignup ? (
-            <PublicAuthLink to="/signup">
+            <PublicAuthLink
+              to={
+                approval
+                  ? `/signup?returnTo=${encodeURIComponent(route)}`
+                  : "/signup"
+              }
+            >
               {open_signup ? "Create an account" : "Set your password"}
             </PublicAuthLink>
           ) : null}

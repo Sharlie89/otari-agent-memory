@@ -43,6 +43,7 @@ function mockApi(opts: {
   granted?: boolean
   isBootstrapOperator?: boolean
   hasPassword?: boolean
+  signsInWithAProvider?: boolean
   profileFails?: boolean
   accounts?: DeploymentUser[]
   count?: number
@@ -98,6 +99,7 @@ function mockApi(opts: {
       return jsonResponse({
         ...organizationContext().caller,
         has_password: opts.hasPassword ?? false,
+        signs_in_with_a_provider: opts.signsInWithAProvider ?? false,
       })
     }
     if (url.endsWith("/password-link")) {
@@ -288,7 +290,7 @@ describe("DeploymentAccountsPage", () => {
   })
 
   it.each([
-    ["sends_only", "Create the link"],
+    ["none", "Create the link"],
     ["delivers", "Email the link"],
   ] as const)(
     "offers to %s the link by what a recipient actually receives",
@@ -465,6 +467,47 @@ describe("DeploymentAccountsPage", () => {
         name: /^Row actions.*The bootstrap operator/,
       }),
     ).toBeInTheDocument()
+  })
+
+  it("points a caller with no password at the account page", async () => {
+    // Such a caller can set one there, so the master key is not their only route.
+    mockApi({
+      accounts: [deploymentUser({ ...ANALYST, is_superuser: true }), OPERATOR],
+      isBootstrapOperator: true,
+      hasPassword: false,
+    })
+    await renderPage(<DeploymentAccountsPage />)
+
+    const user = userEvent.setup()
+    await screen.findByText("Analyst")
+    await pressRowAction(user, "Make Analyst the bootstrap operator")
+
+    expect(
+      await screen.findByText(/Set one in Account settings, or run/),
+    ).toBeInTheDocument()
+    expect(
+      await screen.findByText(/with the master key\.$/),
+    ).toBeInTheDocument()
+  })
+
+  it("offers a caller a provider signs in only the master key", async () => {
+    // The password endpoint refuses such an account a password, so the account page is no route.
+    mockApi({
+      accounts: [deploymentUser({ ...ANALYST, is_superuser: true }), OPERATOR],
+      isBootstrapOperator: true,
+      hasPassword: false,
+      signsInWithAProvider: true,
+    })
+    await renderPage(<DeploymentAccountsPage />)
+
+    const user = userEvent.setup()
+    await screen.findByText("Analyst")
+    await pressRowAction(user, "Make Analyst the bootstrap operator")
+
+    expect(
+      await screen.findByText(/cannot be given a password, so instead run/),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/Account settings/)).toBeNull()
   })
 
   it("hands the bootstrap operator role on with the caller's password", async () => {
@@ -772,7 +815,7 @@ describe("Blocked emails", () => {
 
     expect(
       await screen.findByText(
-        "Blocked spam.example. 2 existing accounts can no longer sign in, and their sessions were ended.",
+        "Blocked spam.example. 2 existing accounts can no longer sign in or use their API keys, and their sessions were ended.",
       ),
     ).toBeInTheDocument()
     const posted = requests.find(

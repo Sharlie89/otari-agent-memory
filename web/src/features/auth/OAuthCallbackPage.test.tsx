@@ -411,13 +411,10 @@ describe("OAuthCallbackPage", () => {
       expect(
         screen.getByRole("link", { name: "Back to sign in" }),
       ).toHaveAttribute("href", "/organization/billing")
-      const again = screen.getByRole("button", { name: "Sign in with Google" })
-      expect(again).toBeDisabled()
-
+      expect(screen.queryByRole("checkbox")).toBeNull()
       await user.click(
-        screen.getByRole("checkbox", { name: "I accept the Terms of Service" }),
+        screen.getByRole("button", { name: "Sign in with Google" }),
       )
-      await user.click(again)
 
       await waitFor(() =>
         expect(assign).toHaveBeenCalledWith(
@@ -523,9 +520,14 @@ describe("OAuthCallbackPage", () => {
         /the password set on this account before then was removed/,
       ),
     ).toBeInTheDocument()
+    // No link to the account page: the provider is this account's way in now, so
+    // the password form there would refuse it.
     expect(
-      screen.getByRole("link", { name: "Set a new password" }),
-    ).toHaveAttribute("href", "/account")
+      screen.queryByRole("link", { name: "Set a new password" }),
+    ).toBeNull()
+    expect(
+      screen.getByText(/Google is how you sign in to this account/),
+    ).toBeInTheDocument()
     expect(screen.getByRole("link", { name: "Continue" })).toHaveAttribute(
       "href",
       "/",

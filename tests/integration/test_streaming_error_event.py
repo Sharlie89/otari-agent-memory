@@ -1,12 +1,15 @@
 """Tests for error handling on streaming requests."""
 
 import json
+import logging
 import time
 from collections.abc import AsyncIterator, Callable
 from typing import Any, cast
 from unittest.mock import AsyncMock, patch
 
 import httpx
+import httpx2
+import openai
 import pytest
 from any_llm.exceptions import ContextLengthExceededError
 from any_llm.types.completion import ChatCompletionChunk, ChoiceDelta, ChunkChoice, CompletionUsage
@@ -27,8 +30,12 @@ from openai.types.responses.response_usage import InputTokensDetails, OutputToke
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from any_search import SearchHit
 from gateway.core.config import API_ROOT, GatewayConfig
+from gateway.log_config import logger as gateway_logger
+from gateway.models.budgets import RESERVATION_ACTIVE, BudgetReservation
 from gateway.models.usage import UsageLog
+from gateway.models.users import User
 
 from .conftest import MODEL_NAME, build_test_client
 
@@ -611,6 +618,61 @@ def test_a_responses_stream_the_provider_ends_before_its_terminal_event_is_an_in
     assert _usage_row(db_session_factory).status == "error"
 
 
+def test_a_responses_stream_the_provider_reports_failing_is_its_failure_and_settles(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An error event the provider sends mid-stream ends in a coded event, a warning and a settled hold.
+
+    The OpenAI SDK raises that event as a bare ``APIError``, with no status.
+    """
+    reported = openai.APIError(
+        "Internal server error",
+        request=httpx2.Request("POST", "https://provider.test/v1/responses"),
+        body={"message": "Internal server error"},
+    )
+
+    async def _aresponses(**_kwargs: Any) -> AsyncIterator[ResponseStreamEvent]:
+        async def _stream() -> AsyncIterator[ResponseStreamEvent]:
+            for event in _RESPONSES_OPENING_EVENTS:
+                yield event
+            raise reported
+
+        return _stream()
+
+    gateway_logger.addHandler(caplog.handler)
+    try:
+        with (
+            caplog.at_level(logging.DEBUG, logger=gateway_logger.name),
+            patch("gateway.api.routes.responses.aresponses", new=_aresponses),
+        ):
+            response = _post_responses_stream(client, master_key_header)
+    finally:
+        gateway_logger.removeHandler(caplog.handler)
+
+    assert response.status_code == 200, response.text
+    assert _error_event(response.text)["error"]["code"] == "provider_error"
+    [record] = [r for r in caplog.records if r.getMessage().startswith("Streaming error for")]
+    assert record.levelno == logging.WARNING
+    row = _usage_row(db_session_factory)
+    assert row.status == "error"
+    # The provider cut the answer after sending text, so the text it sent is billed on an estimate.
+    assert row.stream_cut_by == "provider"
+    assert (row.completion_tokens or 0) > 0
+    with db_session_factory() as db:
+        user = db.get(User, _STREAM_USER)
+        active = db.execute(
+            select(BudgetReservation).where(
+                BudgetReservation.user_id == _STREAM_USER, BudgetReservation.status == RESERVATION_ACTIVE
+            )
+        ).all()
+    assert user is not None
+    assert user.reserved == 0
+    assert active == []
+
+
 @pytest.mark.parametrize(
     ("event_class", "status"),
     [
@@ -800,8 +862,8 @@ class _WebSearchBackend:
         self.calls.append((name, arguments))
         return "[1] Result\nhttps://example.com"
 
-    def take_last_results(self) -> list[dict[str, Any]]:
-        return [{"url": "https://example.com", "title": "Example"}]
+    def take_last_hits(self) -> list[SearchHit]:
+        return [SearchHit(url="https://example.com", title="Example", raw={})]
 
 
 def test_a_responses_tool_loop_round_that_ends_incomplete_runs_none_of_the_gateway_tools_it_asked_for(

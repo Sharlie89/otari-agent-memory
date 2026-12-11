@@ -23,7 +23,7 @@ import {
   takeSsoReturnRoute,
   takeSsoState,
 } from "./ssoRoundTrip"
-import { TermsAcceptanceField } from "./TermsAcceptanceField"
+import { TermsNotice } from "./TermsNotice"
 
 /** What this page records a sign-in attempt under, across every outcome. */
 const AUTHENTICATION_METHOD = "sso"
@@ -169,19 +169,16 @@ export function SsoCallbackPage({ route }: { route: string }) {
       <PublicAuthLayout
         title="You're signed in"
         footer={
-          <>
-            <PublicAuthLink to="/account">Set a new password</PublicAuthLink>
-            <PublicAuthLink to={passwordRemoved.returnRoute}>
-              Continue
-            </PublicAuthLink>
-          </>
+          <PublicAuthLink to={passwordRemoved.returnRoute}>
+            Continue
+          </PublicAuthLink>
         }
       >
         <p className="text-center text-body" role="status">
           Signing in through your company's connection confirmed your email
           address, so the password set on this account before then was removed:
-          whoever chose it may not have been you. To sign in with a password
-          again, set a new one from Account settings.
+          whoever chose it may not have been you. That connection is how you
+          sign in to this account from now on.
         </p>
       </PublicAuthLayout>
     )
@@ -253,7 +250,6 @@ function SsoTermsStep({
   returnRoute: string
 }) {
   const { recordEvent } = useTelemetry()
-  const [isAccepted, setIsAccepted] = useState(false)
   const [isPending, setIsPending] = useState(false)
   const [error, setError] = useState<unknown>()
 
@@ -299,21 +295,17 @@ function SsoTermsStep({
       footer={<PublicAuthLink to={returnRoute}>Back to sign in</PublicAuthLink>}
     >
       <div className="flex flex-col gap-3">
-        <TermsAcceptanceField
-          termsUrl={termsUrl}
-          isAccepted={isAccepted}
-          onChange={setIsAccepted}
-        />
         <Button
           type="button"
           variant="primary"
           fullWidth
-          isDisabled={!isAccepted || isPending}
+          isDisabled={isPending}
           onPress={() => void retry()}
           className="h-11"
         >
           {isPending ? "Redirecting…" : "Continue signing in"}
         </Button>
+        <TermsNotice termsUrl={termsUrl} action="continuing" />
         {error ? <ErrorBanner error={error} /> : null}
       </div>
     </PublicAuthLayout>

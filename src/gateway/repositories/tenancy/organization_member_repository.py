@@ -13,6 +13,9 @@ from gateway.core.addresses import stored_address
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.budgets import Budget, ScopedBudget
 from gateway.models.tenancy import (
+    MEMBERSHIP_GRANT_UNKNOWN,
+    MembershipEndedReason,
+    MembershipGrant,
     Organization,
     OrganizationMember,
     OrganizationMemberCreate,
@@ -25,9 +28,10 @@ from gateway.models.tenancy import (
 from gateway.repositories.base_repository import BaseRepository
 from gateway.repositories.tenancy.user_repository import user_alphabetical_order, user_matches_search
 
-# Statuses a membership can hold and still belong on the roster. Removal
-# suspends rather than deletes, so "suspended" is the one that drops off.
+# Statuses a membership can hold before it ends. Removal suspends rather
+# than deletes, so "suspended" is the one that grants nothing.
 LISTABLE_STATUSES = ("active", "invited")
+ENDED_STATUSES = ("suspended",)
 
 
 class OrganizationMemberRepository(
@@ -67,20 +71,42 @@ class OrganizationMemberRepository(
         )
         return result.scalars().first()
 
-    async def active_role(self, organization_id: uuid.UUID, user_id: uuid.UUID) -> OrganizationMemberRole | None:
+    async def lock_for_users(self, organization_id: uuid.UUID, user_ids: Collection[uuid.UUID]) -> None:
+        """Lock these people's memberships of the organization, whatever their status, until the transaction ends.
+
+        Serializes two decisions about what a person keeps in the organization (PostgreSQL only). The rows are
+        taken in one order, so two callers locking overlapping sets cannot deadlock.
+        """
+        if not user_ids:
+            return
+        await self.db.execute(
+            select(col(OrganizationMember.id))
+            .where(
+                col(OrganizationMember.organization_id) == organization_id,
+                col(OrganizationMember.user_id).in_(list(user_ids)),
+            )
+            .order_by(col(OrganizationMember.id))
+            .with_for_update()
+        )
+
+    async def active_role(
+        self, organization_id: uuid.UUID, user_id: uuid.UUID, *, lock: bool = False
+    ) -> OrganizationMemberRole | None:
         """Return the role of the active membership joining a user to an organization, read from the row.
 
         A read rather than an attribute of an instance already in hand,
         because an in-hand instance may predate the write that changed its role,
-        and the attribute would still hold the old value.
+        and the attribute would still hold the old value. ``lock`` holds the membership
+        until the caller's transaction ends (PostgreSQL only).
         """
-        result = await self.db.execute(
-            select(col(OrganizationMember.role)).where(
-                col(OrganizationMember.organization_id) == organization_id,
-                col(OrganizationMember.user_id) == user_id,
-                col(OrganizationMember.status) == "active",
-            )
+        statement = select(col(OrganizationMember.role)).where(
+            col(OrganizationMember.organization_id) == organization_id,
+            col(OrganizationMember.user_id) == user_id,
+            col(OrganizationMember.status) == "active",
         )
+        if lock:
+            statement = statement.with_for_update()
+        result = await self.db.execute(statement)
         role = result.scalar_one_or_none()
         return cast(OrganizationMemberRole, role) if role is not None else None
 
@@ -125,18 +151,21 @@ class OrganizationMemberRepository(
         self,
         organization_member_id: uuid.UUID,
         organization_id: uuid.UUID,
+        *,
+        refresh: bool = False,
     ) -> OrganizationMember | None:
         """Return a membership by id, scoped to one organization.
 
-        The scoping is the cross-tenant boundary: a caller passing another
-        organization's member id resolves to nothing rather than reading or
-        mutating that organization's row.
+        A foreign organization's member id resolves to nothing. ``refresh`` overwrites
+        an already-loaded membership with the row read now, for a read taken under a lock.
         """
         result = await self.db.execute(
-            select(OrganizationMember).where(
+            select(OrganizationMember)
+            .where(
                 col(OrganizationMember.id) == organization_member_id,
                 col(OrganizationMember.organization_id) == organization_id,
             )
+            .execution_options(populate_existing=refresh)
         )
         return result.scalars().first()
 
@@ -287,13 +316,19 @@ class OrganizationMemberRepository(
         user_id: uuid.UUID,
         role: str,
         status: str = "active",
+        granted_through: MembershipGrant = MEMBERSHIP_GRANT_UNKNOWN,
     ) -> OrganizationMember:
-        """Stage a new membership."""
+        """Stage a new membership, recording what granted it.
+
+        NOTE: ``granted_through`` defaults to the value that claims nothing, so a
+        caller that omits it records no claim rather than a wrong one.
+        """
         member = OrganizationMember(
             organization_id=organization_id,
             user_id=user_id,
             role=role,
             status=status,
+            granted_through=granted_through,
         )
         self.db.add(member)
         await self.db.flush()
@@ -301,16 +336,31 @@ class OrganizationMemberRepository(
         return member
 
     async def add_if_absent(
-        self, *, organization_id: uuid.UUID, user_id: uuid.UUID, role: str
+        self,
+        *,
+        organization_id: uuid.UUID,
+        user_id: uuid.UUID,
+        role: str,
+        granted_through: MembershipGrant = MEMBERSHIP_GRANT_UNKNOWN,
     ) -> tuple[OrganizationMember, bool]:
         """Stage an active membership unless one exists, and say whether this call created it.
 
         A concurrent insert of the same membership is settled in a savepoint, so the loser's conflict
         does not end the caller's transaction.
+
+        NOTE: An existing membership is returned untouched, so ``granted_through``
+        records what granted a membership this call creates and never restates
+        what granted one it found.
         """
         try:
             async with self.db.begin_nested():
-                return await self.create_membership(organization_id=organization_id, user_id=user_id, role=role), True
+                created = await self.create_membership(
+                    organization_id=organization_id,
+                    user_id=user_id,
+                    role=role,
+                    granted_through=granted_through,
+                )
+                return created, True
         except IntegrityError:
             existing = await self.get_by_organization_and_user(organization_id, user_id)
             if existing is None:
@@ -382,21 +432,30 @@ class OrganizationMemberRepository(
         skip: int = 0,
         limit: int = 100,
         search: str | None = None,
+        ended: MembershipEndedReason | None = None,
     ) -> tuple[list[tuple[OrganizationMember, User]], int]:
-        """Return a page of the roster as ``(membership, identity)`` pairs, plus the total.
+        """Return a page of the membership list as ``(membership, identity)`` pairs, plus the total.
 
-        One join rather than a lookup per row, so a roster of N members costs
+        One join rather than a lookup per row, so a list of N members costs
         one query instead of N+1.
+
+        ``ended`` lists the memberships that ended that way instead of the ones that
+        have not ended. No membership is in two of the views.
+
+        NOTE: A membership whose stored reason is outside ``MembershipEndedReason`` is in
+        none of them, so retiring a value hides every row that holds it.
 
         ``search`` narrows on the name and the email, case-insensitively, and the
         count narrows with it: a picker that searched the page it had fetched
-        offered a subset of the roster and said nothing about it (otari#1380), so
+        offered a subset of the members and said nothing about it (otari#1380), so
         the match has to happen where every row is.
         """
         filters = [
             col(OrganizationMember.organization_id) == organization_id,
-            col(OrganizationMember.status).in_(LISTABLE_STATUSES),
+            col(OrganizationMember.status).in_(LISTABLE_STATUSES if ended is None else ENDED_STATUSES),
         ]
+        if ended is not None:
+            filters.append(col(OrganizationMember.ended_reason) == ended)
         if term := (search or "").strip():
             filters.append(user_matches_search(term))
 
@@ -580,4 +639,4 @@ class OrganizationMemberRepository(
         return {ceiling.scope_id: (ceiling, budget) for ceiling, budget in rows}
 
 
-__all__ = ["LISTABLE_STATUSES", "OrganizationMemberRepository"]
+__all__ = ["ENDED_STATUSES", "LISTABLE_STATUSES", "OrganizationMemberRepository"]

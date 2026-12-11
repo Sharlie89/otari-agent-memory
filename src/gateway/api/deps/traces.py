@@ -37,13 +37,14 @@ from gateway.repositories.tenancy import (
     WorkspaceRepository,
 )
 from gateway.repositories.traces import TracesRepositories
-from gateway.services.catalog import served_context_window
+from gateway.services.catalog import ModelNames, served_context_window
 from gateway.services.tenancy import OrganizationService
 from gateway.services.tenancy.authorization import resolve_visible_workspace_scope
 from gateway.services.traces import SpanContent, TraceService
 from gateway.types.traces import (
     ContentCapture,
     ContentReader,
+    ModelLabel,
     SessionOwners,
     TraceScope,
     WorkspaceContent,
@@ -52,7 +53,14 @@ from gateway.types.traces import (
 
 def build_trace_service(uow: UnitOfWork, content: SpanContent, owners: SessionOwners) -> TraceService:
     """Build the traces operations for a request or a worker job, sealing and opening content with ``content``."""
-    return TraceService(uow, TracesRepositories.on(uow), content, owners, served_context_window)
+    return TraceService(uow, TracesRepositories.on(uow), content, owners, served_context_window, _model_labels)
+
+
+def _model_labels(model_ids: Collection[str]) -> dict[str, ModelLabel]:
+    return {
+        model_id: ModelLabel(group=name.group, name=name.name, maker=name.maker)
+        for model_id, name in ModelNames.current().of(model_ids).items()
+    }
 
 
 async def is_workspace_member(
@@ -314,15 +322,24 @@ async def get_organization_trace_scope(
     visible: VisibleWorkspacesDep,
     identity: CurrentIdentity,
     session_identity: Annotated[TenancyUser | None, Depends(get_session_identity)],
+    db: Annotated[AsyncSession, Depends(get_db)],
 ) -> TraceScope:
     """The workspaces of their active organization this caller may read traces in.
 
-    Each reads their own sessions' content. An owner or admin also reads what a
+    An owner or admin of the organization, or of a workspace, reads every session
+    in it; anyone else only their own sessions there. Each reads their own
+    sessions' content. An organization owner or admin also reads what a
     session's user shared with the organization's admins. A header master key
     names no person to record a read against, so it reads no content at all.
     """
+    own_only: frozenset[uuid.UUID] = frozenset()
+    if not visible.whole_organization:
+        managed = await WorkspaceMemberRepository(db).get_workspace_ids_for_user(
+            user_id=identity.id, organization_id=visible.organization_id, roles=MANAGEMENT_ROLES
+        )
+        own_only = visible.workspace_ids - frozenset(managed)
     if session_identity is None:
-        return TraceScope.workspaces(visible.workspace_ids)
+        return TraceScope.workspaces(visible.workspace_ids, own_only=own_only)
     return TraceScope.workspaces(
         visible.workspace_ids,
         reader=ContentReader(
@@ -330,6 +347,7 @@ async def get_organization_trace_scope(
             email=identity.email or str(identity.id),
             audiences=frozenset({"organization_admins"}) if visible.whole_organization else frozenset(),
         ),
+        own_only=own_only,
     )
 
 

@@ -24,8 +24,10 @@ from gateway.repositories.identity import BlockedEmailRepository
 from gateway.repositories.organizations import OrganizationRepositories
 from gateway.repositories.tenancy import (
     OrganizationDomainRepository,
+    OrganizationMemberRepository,
     OrganizationRepository,
     UserRepository,
+    WorkspaceMemberRepository,
     WorkspaceRepository,
 )
 from gateway.repositories.traces import TracesRepositories
@@ -44,6 +46,7 @@ from gateway.services.organizations import (
     MembershipListener,
     MembershipListeners,
     OrganizationClaimedDomains,
+    OrganizationReach,
     UserAccess,
 )
 from gateway.services.tenancy import (
@@ -72,7 +75,12 @@ def get_membership_listener(uow: UnitOfWorkDep) -> MembershipListener:
         BudgetMembershipListener(BudgetRepositories.on(uow)),
         ApiKeyMembershipListener(ApiKeyRepositories.on(uow)),
         TraceMembershipListener(TracesRepositories.on(uow)),
-        McpGrantMembershipListener(uow),
+        McpGrantMembershipListener(
+            uow,
+            OrganizationReach(
+                WorkspaceRepository(uow), WorkspaceMemberRepository(uow), OrganizationMemberRepository(uow)
+            ),
+        ),
     )
 
 
@@ -94,9 +102,18 @@ def get_membership_organization_service(
     db: Annotated[AsyncSession, Depends(get_db)],
     uow: UnitOfWorkDep,
     membership_listener: MembershipListenerDep,
+    config: Annotated[GatewayConfig, Depends(get_config)],
 ) -> OrganizationService:
-    """Build the request's organization service for writing memberships and creating workspaces."""
-    return OrganizationService(db, membership_listener=membership_listener, uow=uow)
+    """Build the request's organization service for writing memberships and creating workspaces.
+
+    It also builds the caller's organization context, which reports the deployment's key lifetime limit.
+    """
+    return OrganizationService(
+        db,
+        membership_listener=membership_listener,
+        uow=uow,
+        max_api_key_lifetime_days=config.max_api_key_lifetime_days,
+    )
 
 
 MembershipOrganizationServiceDep = Annotated[OrganizationService, Depends(get_membership_organization_service)]

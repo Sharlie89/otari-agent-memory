@@ -21,6 +21,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.core.config import GatewayConfig
+from gateway.core.private_inference import PrivateInference
 from gateway.log_config import logger
 from gateway.models.api_keys import APIKey
 from gateway.models.money import as_float
@@ -32,7 +33,13 @@ from gateway.ports.model_provider_port import NO_ORGANIZATION, HostedModels, Mod
 from gateway.repositories.organizations import BootstrapMarkerRepository
 from gateway.repositories.tenancy import OrganizationMemberRepository, UserRepository
 from gateway.services.alias_service import effective_aliases
-from gateway.services.catalog import ModelArchitecture, ModelType, apply_model_metadata, load_catalog_metadata
+from gateway.services.catalog import (
+    ModelArchitecture,
+    ModelReasoning,
+    ModelType,
+    apply_model_metadata,
+    load_catalog_metadata,
+)
 from gateway.services.identity import DeploymentAdministrationAccess
 from gateway.services.model_access import is_model_allowed, resolve_request_allowlist, workspace_serves_target
 from gateway.services.model_discovery_service import background_discovery_enabled, discover_all_models
@@ -180,6 +187,9 @@ class ModelObject(BaseModel):
     name: str | None = None
     supported_parameters: list[str] | None = None
     architecture: ModelArchitecture | None = None
+    # How reasoning can be set, from the same models.dev entry: the efforts it takes, and its default where
+    # models.dev records one. ``None`` where models.dev records no reasoning controls.
+    reasoning: ModelReasoning | None = None
     # What kind of model this is (``chat``, ``embedding``, ...; see ``services/catalog/_model_type``), so a
     # client can offer chat models alone. ``None`` where neither the provider's listing nor models.dev says.
     type: ModelType | None = None
@@ -191,6 +201,21 @@ class ModelObject(BaseModel):
     # True when the deployment pays the upstream bill for this model, so the organization may not set its own rate.
     # An alias or policy is a name, not a model, so it is always False.
     deployment_managed: bool = False
+    # The model's private offerings, which a client calls through their relay with the request encrypted for an
+    # attested enclave (see ``core/private_inference.py``). ``None`` where it has none.
+    private_inference: "list[PrivateOffering] | None" = None
+    # True where every offering is private, so a request the client does not encrypt cannot be served.
+    private_only: bool | None = None
+
+
+class PrivateOffering(PrivateInference):
+    """One private offering of a listed model."""
+
+    selector: str = Field(description="The offering's `instance:model` selector.")
+    pricing: ModelPricingInfo | None = None
+
+
+ModelObject.model_rebuild()
 
 
 def mark_deployment_managed(

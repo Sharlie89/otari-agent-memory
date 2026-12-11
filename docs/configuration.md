@@ -27,6 +27,40 @@ default_pricing: true
 Providers are added as [hosted providers](hosted-providers.md), on the Hosted
 providers page or under `hosted_providers:`.
 
+### Database URL
+
+`database_url` takes a SQLAlchemy URL. A PostgreSQL URL is read in libpq's
+vocabulary, because that is what a managed database's connection panel prints.
+`sslmode` and `application_name` mean what libpq means by them:
+
+- `sslmode` accepts `disable`, `allow`, `prefer`, `require`, `verify-ca` and
+  `verify-full`. Each is passed to the driver unchanged, so it keeps libpq's
+  meaning: `verify-ca` checks the chain and `verify-full` the chain and the host
+  name, both against `~/.postgresql/root.crt`. `require` does not check the
+  certificate unless that file exists, in which case the driver verifies the
+  chain against it. A URL with no `sslmode` keeps the driver's default.
+- `sslrootcert` loads that file as the CA the server is checked against, so the
+  file must be readable. It is used beside `require`, `verify-ca` or
+  `verify-full`, which verify the chain, and only `verify-full` also checks the
+  host name. Beside `disable`, `allow`, `prefer` or no `sslmode` at all it is
+  ignored, as libpq and the driver ignore it, because those modes do not check
+  the certificate.
+- `application_name` is sent to the server, so the deployment's connections show
+  up under that name in `pg_stat_activity`.
+
+Every other parameter asyncpg itself accepts is passed through to the driver
+unchanged, `prepared_statement_cache_size`, `target_session_attrs` and the rest
+included. A parameter that is libpq's alone, such as `sslcert`, `sslkey` or
+`options`, is refused at startup by name, rather than failing on the first query
+with a `TypeError` from the driver. A URL with no query string connects exactly
+as before.
+
+Two timeouts do not come from the URL. `db_connect_timeout` and
+`db_command_timeout` are supplied to the driver as `connect_args`, which take
+precedence over a `timeout` or `command_timeout` written in `database_url`, so
+set those settings rather than the URL parameters. `db_statement_timeout_ms` sets
+a server-side backstop that fires after the client-side timeout.
+
 String values support `${ENV_VAR}` interpolation; keep credentials in the
 environment or a secret store, not in YAML. A reference to an unset variable
 fails the load. A set but empty variable leaves a `providers` entry with no
@@ -83,7 +117,7 @@ the corresponding startup value after the database is available.
 | `auto_migrate` | Apply Alembic migrations at startup. |
 | `require_pricing` | Reject unpriced, budgeted traffic. Defaults to `true`. |
 | `default_pricing` | Use the models.dev price snapshot when no stored price exists. |
-| `models_dev_base_url` | Where the models.dev catalog is fetched from. Defaults to [Mozilla.ai's fork of models.dev](https://github.com/mozilla-ai/models.dev), which serves models.dev's catalog plus the models it does not list yet; set `https://models.dev` to read models.dev itself. |
+| `models_dev_base_url` | Where the models.dev catalog is fetched from. Defaults to [Mozilla AI's fork of models.dev](https://github.com/mozilla-ai/models.dev), which serves models.dev's catalog plus the models it does not list yet; set `https://models.dev` to read models.dev itself. |
 | `pricing_refresh` | Whether the catalog updates itself on a schedule, and whether its price changes wait for review: `manual`, `review`, or `auto`. |
 | `feedback_enabled` | Offer **Contact**, which sends a message to the Otari team. Defaults to `false`; startup setting. See [Contacting the Otari team](#contacting-the-otari-team). |
 | `memory_enabled` | Offer agent memory, a memory each workspace's agents share over MCP. Defaults to `false`; startup setting. See [Agent memory](memory.md). |
@@ -102,6 +136,7 @@ the corresponding startup value after the database is available.
 | `rate_limits` | Requests per minute, tokens per minute and requests in flight, per deployment, API key, user or model. Also managed from the dashboard. See [Rate limit rules](#rate-limit-rules). |
 | `budgets` | Budgets declared by id and written to the database at every start. See [Budgets and API keys in config](#budgets-and-api-keys-in-config). |
 | `api_keys` | API keys, service keys among them, declared with a secret you choose and written to the database at every start. See [Budgets and API keys in config](#budgets-and-api-keys-in-config). |
+| `max_api_key_lifetime_days` | Longest lifetime an API key may be given, in days from the key's creation. A new key needs an expiry within it, and a later one, or none, is refused with 400. An edit may move a key's expiry up to the limit and cannot clear it; a key that already expires later may only move its expiry earlier, and one with no expiry may keep none or be given one at most that many days from now. Unset, the default, is no limit; a set value is between 1 and 36500. The setup guide gives its key the longest expiry allowed. Keys declared in config.yml, the bootstrap key and OAuth app keys are created without the limit. See [API keys](api-keys.md#create-a-key). |
 | `federation_issuers` | OpenID Connect issuers whose identity tokens may authenticate as an API key in place of its secret. Empty, the default, turns it off. Setting it requires `OTARI_SECRET_KEY` and `federation_audiences`, or the gateway refuses to start. See [Workload identity](workload-identity.md). |
 | `federation_audiences` | The audiences this deployment answers to, one of which an identity token must name in its `aud` claim. Required once `federation_issuers` or `federation_member_rules` is set. See [How a token is checked](workload-identity.md#how-a-token-is-checked). |
 | `federation_member_rules` | Let an organization's owners and admins give their own API keys federation rules naming any public https issuer, matched only in the token exchange that names them. Defaults to `false`. Setting it requires `OTARI_SECRET_KEY` and `federation_audiences`. See [Rules on a member's own key](workload-identity.md#rules-on-a-members-own-key). |
@@ -111,15 +146,22 @@ the corresponding startup value after the database is available.
 | `provider_max_retries` | How many times a provider SDK retries a failed call before Otari sees the failure. Unset keeps each SDK's default. See [Provider retries](#provider-retries). |
 | `provider_supported_countries` | The countries each provider type serves, such as `openai: [US, DE]`. A request from another country skips that provider. Empty, the default, turns it off. See [Supported countries](#supported-countries). |
 | `client_country_header` | A header a trusted proxy sets to the client's country code, such as `CF-IPCountry`. See [Supported countries](#supported-countries). |
-| `client_country_database` | Path to a MaxMind DB country file the client address is looked up in. When set, a country file stored from the Settings page is not read. Needs the `geoip` extra. See [Supported countries](#supported-countries). |
+| `client_country_database` | Path to a MaxMind DB country file the client address is looked up in. When set, a country file stored from the Settings page is not read. See [Supported countries](#supported-countries). |
 | `closed_model_providers` | Providers whose models are closed, so a plan for open-weight models does not cover them, except a model in `closed_model_open_families`. A model on any other provider is open-weight unless its name is in `closed_model_families`. Defaults to Anthropic, Gemini, Vertex AI, xAI and OpenAI, with their Azure and Vertex variants. |
 | `closed_model_families` | Model name prefixes that are closed on any provider, matched after the last `/` and any vendor prefix (OpenRouter's `anthropic/claude-sonnet-4` and Bedrock's `us.anthropic.claude-sonnet-4` are both `claude`). A prefix matches a whole word unless it ends in `-`: `o3` matches `o3-mini` but not `o3x`, and `gpt-` matches any name it starts. Defaults to `claude`, `gemini`, `grok`, `gpt-`, `chatgpt` and `o1` to `o9`. |
 | `closed_model_open_families` | Model name prefixes that are open-weight even on a closed provider or in a closed family, matched the same way. Defaults to `gpt-oss` and `gemma`. |
 | `streaming_keepalive_interval_ms` | Idle interval after which a streaming response sends a keepalive, so an intermediary with a read timeout does not cut a slow stream. Defaults to 15000; `0` disables keepalives. |
 | `streaming_first_chunk_hold_ms` | How long the gateway holds a streaming response's status line for the provider's first chunk, so a provider failure before any output gets its own HTTP status, and falls over in a routing policy, rather than ending a `200` in an error event. A slower provider still streams. Defaults to 15000; `0` commits the response as soon as the stream opens. See [Error codes](api-reference.md#error-codes). |
 | `idempotency_retention_sec` | How long a completion sent with an `Idempotency-Key` is kept for a retry to replay. Defaults to a day; `0` ignores the header. Needs `OTARI_SECRET_KEY`, which encrypts the stored response. See [Retrying safely](api-reference.md#retrying-safely). |
+| `inference_max_request_bytes` | The largest request body the Messages, Chat Completions, Responses and Playground chat routes accept, in bytes. A larger one is refused with `413` before it is parsed or sent to a provider. Defaults to 32 MiB, the largest body Anthropic accepts. File uploads are bounded by `files_max_bytes` instead. |
 | `provider_request_timeout_seconds` | How long a non-streaming provider call may take, in seconds. Defaults to 600. Connecting stays capped at 5 seconds for providers whose SDK separates the two (Anthropic, OpenAI and OpenAI-compatible, Groq, Cerebras, Together); Bedrock, Gemini, Vertex AI, Mistral and Cohere apply the value as a whole. Without it, Anthropic's SDK refuses a non-streaming request with a large `max_tokens`. Providers with no per-request timeout, and a provider whose `client_args` sets its own `timeout`, keep their client's timeout. |
+| `tinfoil_max_output_tokens` | The most a request through the [Tinfoil relay](private-inference-with-tinfoil.md) may generate, which the enclave enforces and Otari holds budget for. Defaults to 16384. A client may ask for less with `X-Tinfoil-Max-Output-Tokens`. |
+| `tinfoil_max_request_bytes` | The largest encrypted request body the Tinfoil relay accepts, in bytes. Defaults to 8 MiB. Otari holds a token of budget per byte, so this also bounds one request's hold. |
+| `tinfoil_connect_timeout_seconds` | How long the Tinfoil relay waits to connect to an enclave. Defaults to 30: Tinfoil can take over 10 seconds to accept a connection. |
+| `tinfoil_read_timeout_seconds` | How long the Tinfoil relay waits for an enclave's next bytes before treating its answer as cut off. Defaults to 600; a model that thinks before answering sends nothing for a while. |
+| `tinfoil_usage_grace_seconds` | How long the Tinfoil relay keeps reading an answer its client stopped reading, so a usage report about to arrive settles the request on what it used rather than its whole hold. Defaults to 2. |
 | `enable_metrics` | Serve Prometheus metrics at `/metrics`. Needs the `metrics` extra (`pip install gateway[metrics]`), which the Docker image installs; setting this without it refuses to start. |
+| `metrics_require_api_key` | Serve `/metrics` only to the master key or an API key holding the `metrics:read` scope, sent as `Authorization: Bearer <key>`. Defaults to `false`, which answers anyone who can reach the port. See [Metrics](run-the-dashboard.md#metrics). |
 | `trace_content_enabled` | Keep what an agent session's spans were about: prompts, commands, file paths, tool call arguments. Defaults to `false`. See [Keeping what a span was about](sessions.md#keep-what-a-session-was-about). |
 | `trace_content_tool_output` | Also keep what each tool returned, on a request routed through Otari that keeps content. A workspace can still turn it off for itself. Defaults to `false`. |
 | `trace_platform_break_glass_enabled` | Let the deployment's operator open any organization's session content, recorded with a reason and a reference. Defaults to `false`. See [Who reads content](sessions-reference.md#who-reads-content). |
@@ -492,6 +534,7 @@ These settings govern how [budgets](budgets.md) are enforced:
 | `budget_strategy` | `for_update` (the default), `cas` (lock-free), or `disabled`, which bypasses budget enforcement for the whole deployment. |
 | `budget_reservation_ttl_sec` | How long a request's budget hold may stay in flight before it is treated as leaked and returned, as for a crashed request. Defaults to 900 (15 minutes); it must comfortably exceed the slowest request the deployment serves. |
 | `budget_estimate_default_output_tokens` | The output tokens a hold assumes for a request that sets no output limit. Defaults to 1024. |
+| `stream_missing_usage_policy` | How a token-priced model is billed for a successful answer, streamed or not, that the provider returned without usage data: `estimate` (the default) charges an estimate of the request's own prompt and output limit, `fail` charges it and records the request as an error, and `allow_free` charges nothing for the model. The output limit is the request's `max_tokens`, or `budget_estimate_default_output_tokens` when it sets none, capped at the model's output limit where models.dev knows it. A model priced per request is unaffected. |
 
 A budget's per-minute limits, `rpm_limit` and `tpm_limit`, are counted in
 `rate_limit_store`, so with Redis they hold across replicas; see
@@ -560,10 +603,11 @@ never guesses a provider's location from its brand. `region` accepts `us` or
 weight, default 1, not a limit. Use rate-limit rules for enforced limits, including
 `max_concurrent`. A sticky session falls back when those limits refuse its provider.
 
-Send `Otari-Conversation-Id` to reuse the provider and credential that served the
-conversation. `session_ttl_seconds` sets the inactivity expiry (1–86400 seconds,
-default 3600), refreshed by successful responses. Requests without a conversation
-ID are ranked independently.
+A conversation in a [session](sessions-reference.md), named by
+`Otari-Conversation-Id` or an agent harness's own session header, or outside one
+sharing a `prompt_cache_key` or its opening messages, reuses the provider and
+credential that served it. `session_ttl_seconds` sets the inactivity expiry
+(1–86400 seconds, default 3600), refreshed by successful responses.
 
 Both `country_header` and `default_region` are unset by default. With a trusted
 country header, US visitors prefer US endpoints and visitors in EU member
@@ -810,13 +854,43 @@ request evades provider blocks, which Otari cannot detect; block that customer.
 
 | Provider | Field |
 | --- | --- |
-| OpenAI, Azure OpenAI | `safety_identifier` |
+| OpenAI | `safety_identifier` |
+| Azure OpenAI, an OpenAI model or a deployment whose model is not recognized | `safety_identifier` |
+| Azure OpenAI, a recognized model from another vendor | No field: these deployments reject `safety_identifier` |
 | Cerebras, DeepSeek, Fireworks, Groq, OpenRouter, xAI | `user` on chat completions (DeepSeek's `user_id`) |
 | Anthropic, including Azure and Vertex AI | `metadata.user_id` |
 | Bedrock | `requestMetadata.otari_user`, except `metadata.user_id` on Messages to a Claude model that sets no `output_format` |
 | Gemini API | the `safety_identifier` label, cut to the 63 characters a label value allows, on chat completions and Messages |
 | Meta | `safety_identifier` on chat completions |
 | Any other provider with a native Messages API, on Messages | `metadata.user_id` |
+
+One Azure OpenAI endpoint serves both OpenAI's models and other vendors'
+deployments. An unknown field fails the whole call rather than being ignored,
+so recognized third-party models get no identifier by default. Set
+`model_end_user_fields` where you know which field a deployment accepts, or to
+override the automatic choice. Keys are `provider:model`, `provider/model`, or
+the bare model name, matched exactly against the provider and model a request
+sends, so a deployment name in another case is another key; a key that names
+both the provider and the model wins over a bare one. Values are:
+
+- `default`: no override, so the provider's own field applies, except that a
+  recognized third-party Azure deployment still gets nothing.
+- `none`: withhold the identifier from this model.
+- `safety_identifier`: send `safety_identifier`, whatever the provider's
+  default is. This is the value that restores the field on a third-party Azure
+  deployment.
+- `user`: send `user`.
+
+```yaml
+model_end_user_fields:
+  "azureopenai:Kimi-K3.1-Pro": user
+  "azureopenai:customer-deployment": safety_identifier
+```
+
+The field-naming values are sent as written, without checking that the
+deployment accepts them, so a field the call does not support fails the
+request. Azure deprecates `user` in favor of `safety_identifier`, so use `user`
+only where the deployment is known to accept it.
 
 Bedrock's abuse detection reads no identifier, but `requestMetadata` lands in
 the account's invocation logs, where an AWS abuse report's prompt ids are
@@ -825,8 +899,9 @@ such field; for others an unknown field can fail the call). A Responses or
 Messages request served as a chat completion gets the provider's chat field.
 The `vision_describe_model` call carries the identifier too.
 
-The identifier cannot be turned off; OpenAI's partner program for gateways
-requires one on every request.
+There is no deployment-wide switch for the identifier; OpenAI's partner program
+for gateways requires one on every request. The per-model overrides above can
+withhold it only from the model they name.
 
 Set `OTARI_PROVIDER_USER_IDENTIFIER_KEY` to a random value of at least 32
 characters (`openssl rand -base64 32`) to key the digest. Without it the digest
@@ -949,9 +1024,8 @@ is read first and the file only when the header is absent.
   [DB-IP Lite Country](https://db-ip.com/db/download/ip-to-country-lite), a
   monthly file that needs no account. DB-IP Lite is under CC BY 4.0, which asks
   a service that uses it to credit DB-IP, for example with a link to
-  `https://db-ip.com` where the service names its data sources. Reading a file
-  needs the `geoip` extra (`pip install gateway[geoip]`), which the Docker
-  image installs. A file reaches Otari in one of two ways:
+  `https://db-ip.com` where the service names its data sources. A file reaches
+  Otari in one of two ways:
   - Upload it in the **Country file** card on the dashboard's Settings page, or
     with `PUT /api/v1/settings/country-database` (a country database, up to
     32 MiB). Otari stores it in the database; the uploading replica reads it at
@@ -974,17 +1048,19 @@ A VPN changes the country a request appears to come from, so the gate also
 reads where the account lives, when the deployment knows. That country comes
 from the build, not from a setting: a self-hosted Otari holds no billing data
 and knows no account's country, and a build that bills its customers, such as
-otari.ai, answers it from the billing address of the organization the API key
-belongs to. A list refuses a request when either country is off it. An unknown
-account country is no opinion, so a deployment that knows none is gated on
-the request's country alone, while an unknown request country still refuses.
+otari.ai, answers it from what it holds on the organization the API key
+belongs to, such as its billing address. A build can hold more than one country
+for an account, and a list refuses a request when the request's country or any
+of the account's is off it. An account with no known country is no opinion, so
+a deployment that knows none is gated on the request's country alone, while an
+unknown request country still refuses.
 The account is looked up only where a list could refuse it: a provider type
 lists countries, or the hosted credential a request is served on has a list.
 A build that holds the country but cannot read it at the moment refuses on
 every listed provider rather than going by the request's country alone. A
 master key is the operator, not an account, so its requests are gated on the
-request's country alone. A refusal names the request's country and never the
-account's, nor which of the two the list left out; the usage row's detail, a
+request's country alone. A refusal names the request's country and never one
+of the account's, nor which country the list left out; the usage row's detail, a
 dropped candidate's operator detail and the log say which.
 
 ## Pricing
@@ -1033,7 +1109,10 @@ prices stays unpriced rather than guessing, so set a price for it or name the
 provider.
 
 Default pricing is off by default because provider catalogs and reseller rates
-change.
+change. Turning it on, from Settings or the dashboard's **Enable default
+pricing**, or in YAML or the environment followed by a restart, switches on the
+hosted providers' models that were offered switched off for want of a price and
+that it prices ([Hosted providers](hosted-providers.md)).
 
 With `require_pricing: true`, a budgeted request with no effective price is
 refused with a 402 instead of bypassing the budget. With `default_pricing` on,
@@ -1096,7 +1175,7 @@ serves, with their history; the cleanup never runs on a schedule.
 An update fetches models.dev's v2 catalog, and its v1 catalog when v2 fails,
 from `models_dev_base_url`. It carries every rate the catalog states, per
 second, image, character and minute as well as per token, so a video, image,
-speech or transcription model is priced by an update as a chat model is. The default is Mozilla.ai's fork of models.dev,
+speech or transcription model is priced by an update as a chat model is. The default is Mozilla AI's fork of models.dev,
 which publishes the same documents at the same paths, built from models.dev's
 catalog plus the models it does not list yet; each of those is also offered to
 models.dev, and leaves the fork once it lands there. `https://models.dev` reads
@@ -1300,6 +1379,7 @@ which is how an `HH:MM` time or an ISO date compares. Otari answers these keys:
 | `input_video` | Whether a video request names `reference_videos`. Unknown for an imported event or a video job started before Otari kept it, so a rule on it is skipped |
 | `generate_audio` | A video request's `generate_audio`. Unknown when the request leaves it to the provider's default, so a rule on it is skipped |
 | `websocket` | False: Otari sends nothing over a websocket. Unknown for an imported event, so a rule on it is skipped |
+| `batch` | True for a line of a batch sent through `/v1/batches`, false for every other request. Unknown for an imported event, so a rule on it is skipped |
 
 A rule whose condition names any other key, such as `mode` or `thinking`, is
 skipped, as models.dev's schema says, and the base price applies. A key Otari
@@ -1338,6 +1418,7 @@ as a price per image, and a token price is never read as a price per request.
 | Audio transcription | `audio` input | The length the provider reports, else the length of the uploaded file, and tokens for a token-billed model such as `gpt-4o-transcribe` | `second` per second, `minute` per minute, `request`, or `token` |
 | Audio speech | `text` input | The characters of `input` | `character` per million characters, or `request` |
 | Moderations | `text` input | One request | `request`; a rate priced at zero settles free |
+| Batches | none | Each line's tokens, when its results are read | `token` only: a batch at a rate in any other unit is refused with a 402 (`pricing_required`) |
 | Videos | `video` output | The seconds the job reports, else the seconds asked for; a job neither gives a length is billed what the provider charged, else 8 seconds | `second` per second ([Videos](api-reference.md#videos)) |
 
 A rate that cannot price what an endpoint reports leaves the request unpriced:
@@ -1350,7 +1431,10 @@ A rate that cannot price what an endpoint reports leaves the request unpriced:
 
 With `require_pricing` on, speech, image generation, embeddings, rerank and
 direct search refuse such a rate (an `image` rate on embeddings, a `token`
-rate on speech) rather than serve unpriced. Audio transcription and
+rate on speech) rather than serve unpriced. Batches refuse an unpriced model,
+and a rate in any unit but `token` whether or not `require_pricing` is on; a
+key exempt from budget is let through only when the gateway's own credential
+serves the batch, not the deployment's hosted one. Audio transcription and
 moderations are still served, with no cost on the row. A missing cost is
 unknown, not free.
 
@@ -1363,7 +1447,15 @@ refuse the old names; see [Upgrading](#upgrading).
 The catalog prices each slot in its unit, so a catalog price reaches every
 endpoint: `whisper-1` is priced per minute of audio and `tts-1` per character
 of text, with no text token price at all, and a token-billed image or
-transcription model is priced on the tokens it reports.
+transcription model is priced on the tokens it reports. Where a token rate's
+block prices `image` output in tokens, as it does for Gemini's image models,
+the image tokens a provider reports bill at that price, on chat, Responses and
+image generation alike, and the rest of the output at the text price. A chat or
+Responses request to such a model holds its output at the image price, since
+the model may draw whether or not the request asks for an image, so a text-only
+request is held above what it settles at. Batches, OTLP ingest and external
+usage reports carry no image count yet, so their image tokens bill at the text
+price.
 
 Image generation reserves the images asked for, at the `size` asked for,
 before dispatch, and settles on the images returned. Speech reserves the
@@ -1472,8 +1564,8 @@ Such a model is charged its price for each successful call, streamed or not:
 - A failed call (including a stream that errors or is abandoned) costs
   nothing.
 - The budget reservation holds the flat amount, not a token estimate.
-- A stream that ends without usage is charged the flat amount, so
-  `stream_missing_usage_policy` does not apply.
+- An answer that completes without usage, streamed or not, is charged the
+  flat amount, so `stream_missing_usage_policy` does not apply.
 - Default pricing never supplies a per-request rate, so the model needs its
   own pricing row.
 
@@ -1530,20 +1622,25 @@ Rules for instances:
   cannot be declared. A search instance's `fetch_tool` names the fetch instance that
   enriches its results; without one, `web_fetch_default_tool` does. Each page it
   reads is billed as a fetch on that instance, at the cost its provider reports, or
-  else at the instance's price.
+  else at the instance's price. A `fetch_tool` of `none`, in any case, reads no
+  page: a result without page text keeps its snippet, and no fetch price is
+  needed for the instance's searches.
 - A name contains no `/` or `:`, is not `builtin_fetch` or `none` in any case
   (`None` and `BUILTIN_FETCH` are reserved too), and is unique across both maps.
 - `options` are checked against the provider's options. A search instance may also
   set `max_results` and `time_range`, and a fetch instance `max_chars`, which every
-  provider of that tool takes. In the loop, a search instance's `max_results` can
-  only lower the request's count, and on a direct call it is the count when the
-  request names none. A fetch instance's `max_chars` cuts what each fetch tool call
-  returns, and what an enrichment fetch asks for when it is below the 1,500
-  characters a search result shows.
+  provider of that tool takes. A search instance's `max_results` is the most
+  results a search on it returns, on a direct call and in the loop: a request or
+  a workspace's `provider_options` can lower the count, never raise it. It is
+  also the count of a direct call that names none. A fetch instance's
+  `max_chars` cuts what each fetch tool call returns, and what an enrichment
+  fetch asks for when it is below the 1,500 characters a search result shows.
 - A `search_tools` entry that breaks the name rules, or whose `options` carry a key
   the provider does not know or a value it refuses, still loads, with a warning
   that names the entry and the problem. Fix it: a later release refuses it, and
   once the instances serve requests, the options named are left out of every call.
+  A search instance whose own `max_results` has such a value does not run, since
+  that count is its ceiling (see [Search providers](tools.md#search-providers)).
   A `fetch_tools` entry that breaks the name rules, or reuses a configured search
   instance's name, stops startup; a stored one is left out, with an error.
 
@@ -1573,8 +1670,9 @@ file or environment, then to the built-in default.
   describe (`web_search_provider` with its key, else `web_search_url`), else the
   only search instance, when there is exactly one and the in-loop tool can search
   with its provider. Several search instances with neither log a warning at
-  startup. A deployment with no search instance also serves the legacy backend
-  to [direct search](tools.md#direct-search), under its provider's name.
+  startup. A deployment with no search instance also serves the search the
+  legacy settings describe to [direct search](tools.md#direct-search), under its
+  provider's name.
 - `web_fetch_default_tool`: the fetch instance for the fetch tool and for
   enrichment. Default `builtin_fetch`.
 - `web_search_max_calls`: how many search and fetch calls one request may make
@@ -1758,19 +1856,41 @@ smtp_password: ${SMTP_PASSWORD}
 `mail_from_name` sets the name shown beside it.
 With `mail_transport: smtp`, Otari does not start when `mail_from_email` is anything else.
 
-`mail_transport: console` writes complete messages to logs for local testing.
-Those messages can contain invitation or password-reset tokens, so never use it
-where logs are shared. Test delivery from Settings or
-`POST /api/v1/settings/mail/test`.
+For local development, Docker Compose carries a mail sink. It accepts messages and delivers them to
+nobody, holding each one in a web inbox instead:
 
-Nothing reaches a recipient on that transport, so anything whose outcome depends
-on somebody receiving the message behaves as it does with no mail at all. An
-invitation hands its accept link back, a password link is shown instead of
-emailed, and health check alerts tell nobody. Signing up without an invitation,
-a verification resend and a password reset need `public_base_url` as well, and
-are refused without it. With it set they are accepted, because their message is
-written to the log for an operator to pass on, and the page that follows says to
-ask for the link rather than to watch an inbox. Signing up from an invitation is
+```bash
+docker compose --profile mail up -d mailpit
+```
+
+Then point `config.yml` at it, and read what arrives at `http://localhost:8025`:
+
+```yaml
+public_base_url: "http://localhost:8000"
+mail_transport: smtp
+smtp_host: "mailpit"
+smtp_port: 1025
+smtp_tls: false
+mail_from_email: "otari@example.com"
+```
+
+The host is `mailpit` for a gateway in the same Compose network, and `localhost` on the mapped port
+for one running beside it, which is what `.env.example` carries as `OTARI_` variables. The sink holds
+every message in a temporary database inside its container, which goes when the container does, and
+it accepts any credential. So it belongs in development and never in a deployment that serves
+anybody.
+
+No transport writes a message to the log, because a verification or invitation
+link is a bearer credential and a log is read by people the message was never
+addressed to. Use the development mail sink above instead. Test delivery from
+Settings or `POST /api/v1/settings/mail/test`.
+
+Every outcome that depends on somebody receiving a message is decided by one
+question: whether a link reaches a mailbox. Where it does not, an invitation
+hands its accept link back, a password link is shown instead of emailed, and
+health check alerts tell nobody. Signing up without an invitation, a
+verification resend and a password reset are refused outright, because each one
+exists to put a link in somebody's inbox. Signing up from an invitation is
 accepted either way, because the invitation names the address and the account
 needs no verification link.
 
@@ -1795,15 +1915,15 @@ An invitation over a limit is still created, and its link is returned to share
 by hand, as when mail is off: the link costs the deployment nothing, and
 refusing would stop a legitimate admin partway through a bulk invite.
 
-A member added directly through `POST /api/v1/organizations/me/members` gets
-no invitation link, so on a deployment with no mail and no provider sign-in a
-new address waits for an operator's password link. Invite it instead, since the
-invitation link can set its first password.
+An invitation link can set its invitee's first password, which is what lets
+somebody in on a deployment with no mail and no provider sign-in: the link is
+shared by hand. Without one, a new address waits for an operator's password
+link.
 
 ## Signup
 
 `open_signup` (default `false`) decides what signup and a first Google or GitHub
-sign-in do with an address nobody has added or invited. `true` gives each new
+sign-in do with an address no organization still wants. `true` gives each new
 address an organization of its own. The signup form needs [mail](#mail)
 configured either way, because it sends a verification link; a provider sign-in
 does not. See [Signup](sign-in.md#signup).
@@ -1825,6 +1945,7 @@ settings, and the deployment's Web search page shows the web-search ones. Common
   (see [Search tools](#search-tools))
 - `guardrails_url`
 - `guardrail_thread_pool_size`
+- `organization_guardrails_need_own_credentials` (see [Guardrails reference](guardrails-reference.md))
 - `mcp_private_hosts` (see [Connect an MCP server on a private network](connect-a-private-mcp-server.md#route-2-list-the-host-on-your-own-gateway))
 - `web_search_allow_private_hosts`
 - `provider_allow_private_hosts`
@@ -1838,9 +1959,9 @@ See [Built-in tools](tools.md), [MCP](mcp.md), and
 ### Sandbox environments
 
 An environment is the image a sandbox runs: a container image on a `protocol`
-backend, a template's name or id on `e2b`. `sandbox_session_image` is the
-default, and `sandbox_allowed_session_images` lists the others a workspace may
-pin and a direct run may name. `sandbox_environments` describes them for
+backend, a template's name or id on `e2b`, a snapshot's name on `boxd`.
+`sandbox_session_image` is the default, and `sandbox_allowed_session_images`
+lists the others a workspace may pin and a direct run may name. `sandbox_environments` describes them for
 `GET /api/v1/code/environments`; an image with no entry is listed under its own
 name.
 
@@ -1875,7 +1996,7 @@ each policy covers.
 
 ## Documentation links
 
-By default the dashboard's Documentation link opens
+By default the dashboard's Docs link opens
 [docs.otari.ai](https://docs.otari.ai/). Set `docs_url` or `OTARI_DOCS_URL` to
 point it at another absolute HTTP or HTTPS URL.
 
@@ -1892,9 +2013,10 @@ privacy_url: "https://example.com/privacy"
 ```
 
 Each is independent. Unset, the Terms of service row is absent and the Data &
-Privacy row stays disabled. Wherever a page asks for the terms (signup, an
-invitation, a first password, a provider sign-in), the box links the privacy
-policy beside them when `privacy_url` is set too.
+Privacy row stays disabled. Wherever a page carries the notice that pressing
+its button accepts the terms (signup, an invitation, a first password, a
+provider sign-in), the notice links the privacy policy beside them when
+`privacy_url` is set too.
 `GET /api/v1/bootstrap` publishes both addresses unauthenticated, so a URL
 carrying a credential is refused at startup; the same check covers `docs_url`
 and `site_url`.
@@ -1924,12 +2046,21 @@ ui_base_url: "https://app.example.com/dashboard"
 
 Unset, `public_base_url` is used.
 
-- Supply an absolute http(s) URL with no trailing slash.
-- Credentials and fragments are refused, since the value goes into redirects
-  and mail.
-- A query string is kept and joined to every link's own query, ahead of its
-  fragment (`https://app.example.com/dashboard/verify-email?edge=a#token=…`),
-  for an edge that serves one interface for several deployments.
+Supply an absolute http(s) URL with no trailing slash for either setting. A
+username or password in one is refused, because the value goes into redirects
+and into everybody's inbox. What may follow the host differs, because the two
+are joined to a path in different ways:
+
+- `public_base_url` refuses a query string and a fragment. Every URL naming this
+  deployment is built by appending to it, so either one would land in the middle
+  of the result instead of at its end.
+- `ui_base_url` refuses a fragment and keeps a query string, which is joined to
+  every link's own query ahead of its fragment
+  (`https://app.example.com/dashboard/verify-email?edge=a#token=…`), for an edge
+  that serves one interface for several deployments.
+
+An edge that tags its links therefore sets `ui_base_url` for the query, and
+leaves `public_base_url` as the plain address this process answers on.
 
 A dashboard served from a sibling host of this process may hold a session here
 only when that host is listed in `cors_allow_origins`: the session cookie is
@@ -1971,7 +2102,8 @@ What is sent:
 On a self-hosted deployment, the gateway forwards the message and that address
 to `https://api.otari.ai/api/v1/feedback/submissions`. It does not forward the
 browser's cookies, authorization, referrer, or IP headers, or the account's
-identifier. Network peers still see connection metadata, so this is private,
+identifier. It goes through the proxy `HTTPS_PROXY` or `ALL_PROXY` names,
+unless `NO_PROXY` lists the host. Network peers still see connection metadata, so this is private,
 not anonymous. Keep request-body capture disabled for the feedback endpoint in
 any additional logging or tracing you configure. On otari.ai, the message is
 emailed to the support team with the account's email as the address to reply

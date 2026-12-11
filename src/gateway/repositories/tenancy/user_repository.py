@@ -9,6 +9,7 @@ from sqlalchemy import CursorResult, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import set_committed_value
 from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel import col
 
@@ -228,24 +229,63 @@ class UserRepository(BaseRepository[User, UserCreate, UserBase]):
         result = await self.db.execute(select(User).where(col(User.email_verification_token_hash) == token_hash))
         return result.scalars().first()
 
-    async def get_by_reset_token_hash(self, token_hash: str) -> User | None:
-        """Return the identity a hashed password-reset token names, or None."""
-        result = await self.db.execute(select(User).where(col(User.password_reset_token_hash) == token_hash))
+    async def get_by_reset_token_hash(self, token_hash: str, *, populate_existing: bool = False) -> User | None:
+        """Return the identity a hashed password-reset token names, or None.
+
+        ``populate_existing`` replaces what this session already loaded of the row with what is
+        committed, which a read under the row's lock needs to see another caller's write.
+        """
+        result = await self.db.execute(
+            select(User)
+            .where(col(User.password_reset_token_hash) == token_hash)
+            .execution_options(populate_existing=populate_existing)
+        )
         return result.scalars().first()
 
+    async def lock_for_a_first_password(self, user_id: uuid.UUID) -> bool:
+        """Take the row for a first password, and say whether a password may be its way in.
+
+        False where the account names a provider, because an account has one kind of credential,
+        and false where it already holds a password, which a concurrent write may have left there
+        after the caller read the row.
+
+        The rule is a condition on a write rather than a check before one, which is the reason
+        ``claim_first_password`` gives for deciding in its own ``UPDATE``: a check followed by a
+        plain write lets a concurrent provider sign-in land between the two. A write the caller
+        makes after this one is in the same transaction, so it is covered by what this took.
+
+        NOTE: A false answer does not say which condition refused it. A caller that reports a
+        reason must re-read the row to find out which.
+        """
+        taken = cast(
+            "CursorResult[Any]",
+            await self.db.execute(
+                update(User)
+                .where(
+                    col(User.id) == user_id,
+                    col(User.oauth_provider).is_(None),
+                    col(User.hashed_password).is_(None),
+                )
+                .values(id=User.id)
+                .execution_options(synchronize_session=False)
+            ),
+        )
+        return bool(taken.rowcount)
+
     async def lock(self, user_id: uuid.UUID) -> None:
-        """Take a row lock on the identity, serializing its token redemption.
+        """Take a row lock on the identity, held to the end of the transaction.
 
-        Same shape as ``OrganizationRepository.lock``: verification and reset
-        are read-then-write on a token-hash column with no unique index to
-        lose to, so two concurrent redemptions of the same token can each read
-        it live and each proceed. Locking the row before re-resolving by the
-        token hash is what makes the second caller through the lock see the
-        first caller's clear.
+        Same shape as ``OrganizationRepository.lock``. A read-then-write on this
+        row belongs to whichever caller holds the lock: without it two callers
+        can each read the row live and each write, and the later write lands on
+        a decision the earlier one has already changed. Taking the lock and then
+        reading the row again is what makes the second caller through it see the
+        first caller's write. A token-hash column has no unique index to lose
+        to, and a credential column has none either, so nothing else decides.
 
-        PostgreSQL only. ``FOR UPDATE`` is a no-op on SQLite, which has no row
-        locks, and its driver opens no transaction for a bare ``SELECT``, so
-        both racers read the live hash before either writes and both writes
+        PostgreSQL only. ``FOR NO KEY UPDATE`` is a no-op on SQLite, which has
+        no row locks, and its driver opens no transaction for a bare ``SELECT``,
+        so both callers read the live row before either writes and both writes
         land. A deployment that needs this guarantee runs PostgreSQL.
         """
         # Identity IDs never change. NO KEY UPDATE still serializes status and
@@ -260,6 +300,21 @@ class UserRepository(BaseRepository[User, UserCreate, UserBase]):
             .where(or_(col(User.last_sign_in_at).is_(None), col(User.last_sign_in_at) < at))
             .values(last_sign_in_at=at)
         )
+
+    def act_in(self, user: User, organization_id: uuid.UUID | None) -> None:
+        """Make this loaded identity act in ``organization_id`` for the rest of the request, writing nothing.
+
+        For an access token bound to the organization it was created in, whatever the dashboard
+        has since switched to. Set as the loaded value rather than a change, so no flush stores it.
+        """
+        set_committed_value(user, "active_organization_id", organization_id)
+
+    async def get_fresh(self, user_id: uuid.UUID) -> User | None:
+        """Return the identity read from its row, past this session's earlier copy, or None."""
+        result = await self.db.execute(
+            select(User).where(col(User.id) == user_id).execution_options(populate_existing=True)
+        )
+        return result.scalar_one_or_none()
 
     async def get_locked(self, user_id: uuid.UUID) -> User | None:
         """Return the identity read fresh under a row lock, or None.
@@ -296,8 +351,9 @@ class UserRepository(BaseRepository[User, UserCreate, UserBase]):
         the second writer waits on the first's row lock and then matches no
         row, and on SQLite writes are serialized outright.
 
-        ``require_unverified`` also refuses an identity with a verified address,
-        which is what a provider sign-in leaves on one that never set a password.
+        A provider the account names is its one way in, so the condition says so outright rather
+        than leaving it to ``require_unverified``, which excludes such an account only because a
+        provider sign-in leaves a verified address behind.
 
         Staged, not committed, and not synchronized into the session: a caller
         that won commits, and one that lost rolls back.
@@ -305,6 +361,7 @@ class UserRepository(BaseRepository[User, UserCreate, UserBase]):
         statement = update(User).where(
             col(User.id) == user_id,
             col(User.hashed_password).is_(None),
+            col(User.oauth_provider).is_(None),
             col(User.is_active).is_(True),
         )
         if require_unverified:
@@ -315,6 +372,42 @@ class UserRepository(BaseRepository[User, UserCreate, UserBase]):
                 statement.values(hashed_password=hashed_password, **values).execution_options(synchronize_session=False)
             ),
         )
+        return bool(result.rowcount)
+
+    async def set_full_name_if_unset(self, identity: User, name: str) -> bool:
+        """Name the identity only while it still has no name and no credentials; say whether this call did.
+
+        The caller checks for an empty name before it awaits the rule that decides
+        whether this organization may claim the identity, and a signup on the same
+        address can commit a name during that wait: it locks the identity, not the
+        organization the caller holds. A staged attribute write would then flush that
+        name away, so the condition in the ``UPDATE`` decides instead.
+
+        The credential conditions repeat `_invitee_is_claimable`: an identity that gained
+        a way in meanwhile belongs to whoever set it, so a name written here would be
+        theirs to record, not this caller's.
+
+        Staged, not committed, and not synchronized into the session. A caller that won
+        has the value recorded on the loaded copy, so no later flush writes a stale one;
+        one that lost leaves the row and the copy alone.
+        """
+        result = cast(
+            "CursorResult[Any]",
+            await self.db.execute(
+                update(User)
+                .where(
+                    col(User.id) == identity.id,
+                    or_(col(User.full_name).is_(None), col(User.full_name) == ""),
+                    col(User.is_active).is_(True),
+                    col(User.hashed_password).is_(None),
+                    col(User.email_verified_at).is_(None),
+                )
+                .values(full_name=name)
+                .execution_options(synchronize_session=False)
+            ),
+        )
+        if result.rowcount:
+            set_committed_value(identity, "full_name", name)
         return bool(result.rowcount)
 
     async def reload(self, identity: User) -> User:
@@ -349,6 +442,11 @@ class UserRepository(BaseRepository[User, UserCreate, UserBase]):
             return []
         result = await self.db.execute(select(User).where(col(User.id).in_(list(user_ids))))
         return list(result.scalars().all())
+
+    async def email_of(self, user_id: uuid.UUID) -> str | None:
+        """Return the address of the identity with this ID, or None when it has none or does not exist."""
+        result = await self.db.execute(select(col(User.email)).where(col(User.id) == user_id))
+        return result.scalar_one_or_none()
 
     async def get_active_ids(self, user_ids: Collection[uuid.UUID]) -> set[uuid.UUID]:
         """Return which of these identities exist and are active, in one query."""

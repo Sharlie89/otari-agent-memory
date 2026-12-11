@@ -38,14 +38,18 @@ from gateway.api.deps.auth import (
     SERVICE_KEY_REQUIRED_DETAIL,
     CallingKey,
     ServiceKey,
+    build_personal_access_token_service,
     catalog_reader_operates_deployment,
     catalog_reader_organization,
     cookie_may_authenticate,
     extract_credential_token,
     get_session_identity,
+    is_personal_access_token_request,
     is_valid_master_key,
     misdirected_key_detail,
+    reading_through_mcp,
     record_auth_failure,
+    refuse_access_tokens,
     refuse_ended_session,
     require_deployment_operator,
     verify_api_key,
@@ -56,6 +60,7 @@ from gateway.api.deps.auth import (
     verify_master_key,
     verify_service_key,
 )
+from gateway.api.deps.batches import BatchResultsServiceDep, build_batch_results_service, get_batch_results_service
 from gateway.api.deps.budgets import (
     BudgetServiceDep,
     build_budget_service,
@@ -69,12 +74,15 @@ from gateway.api.deps.identity import (
     IdentityServiceDep,
     OAuthAppServiceDep,
     OIDCConnectionServiceDep,
+    PersonalAccessTokenServiceDep,
     get_current_identity,
     get_deployment_administration_access,
     get_deployment_user_service,
     get_identity_service,
     get_oauth_app_service,
     get_oidc_connection_service,
+    get_personal_access_token_service,
+    oauth_app_issuer,
     require_deployment_operator_or_absent,
 )
 from gateway.api.deps.invitations import (
@@ -143,6 +151,8 @@ from gateway.api.deps.ports import (
     PersonGrowthSignalPortDep,
     RequestSessionBillingPortDep,
     RequestSessionModelProviderPortDep,
+    SignupAddressPortDep,
+    SignupChallengePortDep,
     SignupInvitePortDep,
     TelemetryStoragePortDep,
     account_country_port_on,
@@ -159,16 +169,26 @@ from gateway.api.deps.ports import (
     get_person_growth_signal_port,
     get_request_session_billing_port,
     get_request_session_model_provider_port,
+    get_signup_address_port,
+    get_signup_challenge_port,
     get_signup_invite_port,
     get_telemetry_storage_port,
     model_provider_port_on,
 )
-from gateway.api.deps.routing import SubagentDecisionServiceDep, get_subagent_decision_service
+from gateway.api.deps.routing import (
+    CallerWorkspaceDep,
+    SubagentDecisionServiceDep,
+    get_caller_workspace,
+    get_subagent_decision_service,
+)
 from gateway.api.deps.tools import (
     CodeExecutionEnvironmentServiceDep,
     DirectToolAvailabilityDep,
     DirectToolServiceDep,
+    McpToolListingsDep,
+    McpWorkspaceServersDep,
     OptionalWebProviderClientDep,
+    OrganizationMcpServerWorkspacesDep,
     PlaygroundToolOfferDep,
     SearchCatalogCallerDep,
     SearchToolServiceDep,
@@ -182,12 +202,17 @@ from gateway.api.deps.tools import (
     WorkspaceMcpServersDep,
     WorkspaceWebSearchPoliciesDep,
     WorkspaceWebSearchServiceDep,
+    build_mcp_server_fold,
     build_search_tool_refresh,
     build_search_tool_service,
+    build_workspace_mcp_server_urls,
     get_code_execution_environment_service,
     get_direct_tool_availability,
     get_direct_tool_service,
+    get_mcp_tool_listings,
+    get_mcp_workspace_servers,
     get_optional_web_provider_client,
+    get_organization_mcp_server_workspaces,
     get_playground_tool_offer,
     get_search_catalog_caller,
     get_search_tool_service,
@@ -225,7 +250,13 @@ from gateway.api.deps.traces import (
     workspace_members,
     workspaces_keeping_content_for,
 )
-from gateway.api.deps.usage_and_telemetry import UsageServiceDep, get_usage_service
+from gateway.api.deps.usage_and_telemetry import (
+    UsageRowBuilderDep,
+    UsageServiceDep,
+    get_usage_row_builder,
+    get_usage_service,
+)
+from gateway.api.deps.videos import VideoJobServiceDep, build_video_job_service, get_video_job_service
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.core.database import get_db
 from gateway.core.unit_of_work import UnitOfWork, create_unit_of_work
@@ -237,7 +268,6 @@ from gateway.ports.entitlement_port import EntitlementPort
 from gateway.ports.file_storage_port import FileStoragePort
 from gateway.ports.model_provider_port import HostedModels
 from gateway.ports.provider_file_port import ProviderFilePort
-from gateway.ports.usage_signal_port import UsageSignalPort
 from gateway.repositories.catalog import ModelMetadataOverrideRepository
 from gateway.repositories.files import FileRepositories
 from gateway.repositories.health_checks import (
@@ -276,17 +306,16 @@ from gateway.repositories.tenancy import (
 )
 from gateway.repositories.tools import (
     McpOAuthFlowRepository,
+    McpServerAliasRepository,
     McpServerRequestRepository,
     McpSignInLinkUseRepository,
     McpUserConnectionRepository,
     WorkspaceMcpServerLogoRepository,
+    WorkspaceMcpServerOverrideRepository,
     WorkspaceMcpServerRepository,
 )
 from gateway.repositories.update_check import UpdateCheckStateRepository
-from gateway.repositories.usage_and_telemetry import UsageLogRepository
 from gateway.repositories.users_repository import get_active_user
-from gateway.services.batch_service import claim_batch_accounting
-from gateway.services.budgets import record_external_spend
 from gateway.services.catalog import ModelMetadataOverrideService
 from gateway.services.code_execution import SandboxContainerRegistry
 from gateway.services.feedback import FeedbackService
@@ -294,11 +323,8 @@ from gateway.services.files import FileBackends, FileService, SandboxFileBridge,
 from gateway.services.health_checks import HealthCheckService, UnavailableModelListener
 from gateway.services.identity import AccountDeletionService
 from gateway.services.inference import (
-    BatchResultsService,
     InferenceService,
     UnavailableModelReporter,
-    VideoJobService,
-    VideoRateLookup,
     WorkspaceFunding,
 )
 from gateway.services.mail import Mailer
@@ -310,7 +336,7 @@ from gateway.services.organizations import AccountRelease
 from gateway.services.overview import OverviewService
 from gateway.services.pricing import DeploymentPricingService
 from gateway.services.pricing_refresh_service import ModelsDevPriceUpdates
-from gateway.services.pricing_service import RequestPrices, ResolvedPricing, resolve_model_pricing
+from gateway.services.pricing_service import RequestPrices
 from gateway.services.providers import (
     HostedCatalogUpdate,
     HostedProviderService,
@@ -348,10 +374,9 @@ from gateway.services.tools import (
     McpServerLogoService,
     McpServerRequestService,
     McpSignedInServers,
-    WorkspaceMcpServerUrls,
+    McpWorkspaceServers,
 )
 from gateway.services.update_check import UpdateCheckService
-from gateway.services.usage_and_telemetry import VideoUsageWriter
 from gateway.services.workspace_scope import default_workspace_id, organization_for_workspace_id
 from gateway.types.traces import (
     ContentReader,
@@ -591,6 +616,9 @@ def get_mcp_connection_service(
             UserRepository(uow),
         ),
         users=get_user_access(uow),
+        views=McpWorkspaceServers(
+            WorkspaceMcpServerRepository(uow), WorkspaceMcpServerOverrideRepository(uow), McpServerAliasRepository(uow)
+        ),
     )
 
 
@@ -873,7 +901,7 @@ def build_mcp_catalog_service(
         McpCatalogSyncStateRepository(uow),
         workspaces,
         config,
-        workspace_servers=WorkspaceMcpServerUrls(WorkspaceMcpServerRepository(uow)),
+        workspace_servers=build_workspace_mcp_server_urls(uow),
     )
 
 
@@ -934,7 +962,7 @@ def get_mcp_server_request_service(
     return McpServerRequestService(
         uow,
         McpServerRequestRepository(uow),
-        WorkspaceMcpServerRepository(uow),
+        build_workspace_mcp_server_urls(uow),
         workspaces,
         catalog,
         Mailer(config),
@@ -953,7 +981,9 @@ def get_workspace_mcp_server_service(
     config: Annotated[GatewayConfig, Depends(get_config)],
 ) -> WorkspaceMcpServerService:
     """Build the service on the request's session, with the keys its access lists name and the sign-ins it starts."""
-    return WorkspaceMcpServerService(db, api_keys, connections=connections, requests=requests, config=config)
+    return WorkspaceMcpServerService(
+        db, api_keys, connections=connections, requests=requests, fold=build_mcp_server_fold(db), config=config
+    )
 
 
 WorkspaceMcpServerServiceDep = Annotated[WorkspaceMcpServerService, Depends(get_workspace_mcp_server_service)]
@@ -1002,33 +1032,6 @@ def get_automatic_router(request: Request) -> AutomaticRouter:
     return router
 
 
-class _BatchAccountingClaim:
-    """Claims a recorded batch's one-time results accounting on the request's session."""
-
-    def __init__(self, db: AsyncSession) -> None:
-        self._db = db
-
-    async def claim_accounting(self, batch_id: str) -> bool:
-        return await claim_batch_accounting(self._db, batch_id)
-
-
-def get_batch_results_service(db: PortSessionDep, uow: UnitOfWorkDep) -> BatchResultsService:
-    """Build the batch-results accounting service on the request's Unit of Work.
-
-    The claim, the usage rows and the spend fold land on the request's session,
-    in one commit, as a video job's settlement does.
-    """
-    return BatchResultsService(
-        uow,
-        _BatchAccountingClaim(db),
-        UsageLogRepository(uow),
-        fold_spend=partial(record_external_spend, db),
-    )
-
-
-BatchResultsServiceDep = Annotated[BatchResultsService, Depends(get_batch_results_service)]
-
-
 def get_routing_service(
     uow: UnitOfWorkDep,
     config: Annotated[GatewayConfig, Depends(get_config)],
@@ -1061,37 +1064,6 @@ def require_capability(capability: str) -> Callable[[EntitlementPort], Awaitable
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
 
     return _require
-
-
-def _video_rate_lookup(db: AsyncSession) -> VideoRateLookup:
-    """The rate a video job settles at, read on the request's session."""
-
-    async def rate(
-        provider: str, model: str, *, organization_id: uuid.UUID | None, deployment_paid: bool
-    ) -> ResolvedPricing | None:
-        return await resolve_model_pricing(
-            db, provider, model, organization_id=organization_id, deployment_paid=deployment_paid
-        )
-
-    return rate
-
-
-def get_video_job_service(request: Request, uow: UnitOfWorkDep, db: PortSessionDep) -> VideoJobService:
-    """Build the video job service on the request's Unit of Work.
-
-    Its settlement row and the spend it folds land on the request's session, in
-    the commit that claims the job.
-    """
-    return VideoJobService(
-        uow,
-        InferenceRepositories.on(uow).video_jobs,
-        usage=VideoUsageWriter(uow, get_container(request).resolve(UsageSignalPort, db)),
-        fold_spend=partial(record_external_spend, db),
-        rate=_video_rate_lookup(db),
-    )
-
-
-VideoJobServiceDep = Annotated[VideoJobService, Depends(get_video_job_service)]
 
 
 def get_file_store(request: Request) -> FileStoragePort:
@@ -1203,6 +1175,7 @@ def get_feedback_service() -> FeedbackService:
 
 
 __all__ = [
+    "VideoJobServiceDep",
     "AUTH_FAILURES",
     "AccountDeletionServiceDep",
     "AgentModelRecommenderPortDep",
@@ -1214,6 +1187,7 @@ __all__ = [
     "BudgetServiceDep",
     "CallerOrganization",
     "CallerUsageScope",
+    "CallerWorkspaceDep",
     "CallerWorkspaceQuery",
     "CallerWorkspaces",
     "CallingKey",
@@ -1249,9 +1223,11 @@ __all__ = [
     "ModelProviderPortDep",
     "NoSessionOwners",
     "OAuthAppServiceDep",
+    "PersonalAccessTokenServiceDep",
     "OIDCConnectionServiceDep",
     "OperatesDeployment",
     "OptionalFileServiceDep",
+    "McpToolListingsDep",
     "OptionalWebProviderClientDep",
     "OrgProviderModelServiceDep",
     "OrganizationBreakGlass",
@@ -1273,6 +1249,8 @@ __all__ = [
     "SearchToolTesterDep",
     "SelectorReindexDep",
     "ServiceKey",
+    "SignupAddressPortDep",
+    "SignupChallengePortDep",
     "SignupInvitePortDep",
     "SubagentDecisionServiceDep",
     "TRACE_CONTENT_HEADER_INVALID_DETAIL",
@@ -1282,11 +1260,15 @@ __all__ = [
     "TraceServiceDep",
     "UnitOfWorkDep",
     "UpdateCheckServiceDep",
+    "UsageRowBuilderDep",
     "UsageServiceDep",
     "VisibleWorkspaces",
     "VisibleWorkspacesDep",
     "WebProviderClientDep",
     "WebSearchKeyServiceDep",
+    "OrganizationMcpServerWorkspacesDep",
+    "McpWorkspaceServersDep",
+    "get_mcp_workspace_servers",
     "WorkspaceAccessDep",
     "WorkspaceActivationServiceDep",
     "WorkspaceCodeExecutionPoliciesDep",
@@ -1305,11 +1287,16 @@ __all__ = [
     "build_invitation_cleanup",
     "build_invitation_delivery",
     "build_mcp_catalog_service",
+    "build_personal_access_token_service",
     "build_search_tool_refresh",
     "build_search_tool_service",
+    "build_batch_results_service",
     "build_trace_service",
+    "build_video_job_service",
     "build_unavailable_model_reporter",
     "build_update_check_service",
+    "build_mcp_server_fold",
+    "build_workspace_mcp_server_urls",
     "catalog_reader_operates_deployment",
     "catalog_reader_organization",
     "cookie_may_authenticate",
@@ -1319,6 +1306,7 @@ __all__ = [
     "get_api_key_service",
     "get_billing_port",
     "get_budget_service",
+    "get_caller_workspace",
     "get_code_execution_environment_service",
     "get_code_execution_port",
     "get_config",
@@ -1354,6 +1342,7 @@ __all__ = [
     "get_organization_domain_service",
     "get_organization_service",
     "get_organization_trace_scope",
+    "get_personal_access_token_service",
     "get_person_growth_signal_port",
     "get_platform_break_glass",
     "get_platform_client",
@@ -1365,6 +1354,8 @@ __all__ = [
     "get_search_tool_tester",
     "get_selector_reindex",
     "get_session_identity",
+    "get_signup_address_port",
+    "get_signup_challenge_port",
     "get_signup_invite_port",
     "get_subagent_decision_service",
     "get_telemetry_storage_port",
@@ -1372,10 +1363,15 @@ __all__ = [
     "get_trace_service",
     "get_unavailable_model_reporter",
     "get_unit_of_work",
+    "get_batch_results_service",
+    "get_usage_row_builder",
+    "get_video_job_service",
     "get_user_access",
     "get_visible_workspaces",
+    "get_mcp_tool_listings",
     "get_web_provider_client",
     "get_web_search_key_service",
+    "get_organization_mcp_server_workspaces",
     "get_workspace_access",
     "get_workspace_activation_service",
     "get_workspace_code_execution_policies",
@@ -1387,11 +1383,15 @@ __all__ = [
     "invitation_policy_of",
     "get_workspace_web_search_policies",
     "get_workspace_web_search_service",
+    "is_personal_access_token_request",
     "is_valid_master_key",
     "is_workspace_member",
     "misdirected_key_detail",
     "model_provider_port_on",
+    "oauth_app_issuer",
+    "reading_through_mcp",
     "record_auth_failure",
+    "refuse_access_tokens",
     "refuse_ended_session",
     "require_capability",
     "require_deployment_operator",

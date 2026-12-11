@@ -352,10 +352,10 @@ export async function startOAuthSignIn(
 // ignores it otherwise. A refusal for want of them throws an `ApiError` whose
 // `code` is `terms_not_accepted`.
 //
-// `passwordRemoved` carries the gateway's `password_removed`: the first
-// provider sign-in on an address nobody had proven removes the password set on
-// it before then, and the person has to be told rather than find out at the
-// next password sign-in.
+// `passwordRemoved` carries the gateway's `password_removed`: a sign-in through
+// a link the account already holds retires the credentials set before it where
+// its address carried no proof, and the person has to be told rather than find
+// out at the next password sign-in.
 export async function completeOAuthSignIn(
   provider: string,
   code: string,
@@ -610,6 +610,11 @@ const TIMEOUT_MESSAGE = `The gateway did not respond within ${REQUEST_TIMEOUT_MS
 // Still bounded, because a socket held forever is what the deadline exists to
 // prevent.
 export const LONG_REQUEST_TIMEOUT_MS = 5 * 60_000
+
+/** A caller's own cancellation, still bounded by the deadline every management call has. */
+export function withRequestDeadline(signal: AbortSignal): AbortSignal {
+  return AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)])
+}
 
 /** Signal for a request whose duration scales with the data, not with one hop. */
 export function longRequestSignal(): AbortSignal {

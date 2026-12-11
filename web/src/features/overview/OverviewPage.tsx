@@ -35,11 +35,11 @@ import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 import { useDeployment, useSurfaces } from "@/shared/hooks/useDeployment"
 
 /**
- * The pathless `_overview` layout over `/`, `/sessions`, `/requests`,
- * `/router-savings` and `/memory-usage`.
+ * The pathless `_overview` layout over `/`, `/traces`, `/requests` and
+ * `/memory-usage`.
  *
- * `/` is Home (`features/home/Home.tsx`, its index route), and the others are
- * the views of Sessions under one title and tab row. A
+ * `/` is Home (`features/home/Home.tsx`, its index route), and the other three
+ * are the views of Sessions under one title and tab row. A
  * caller with no organization gets the page that sends them to their
  * invitations instead.
  */
@@ -106,7 +106,7 @@ function NoOrganizationOverview() {
 
   return (
     <div className="flex flex-col">
-      <PageIntro title="Home" />
+      <PageIntro title="Activity" />
       <EmptyState
         title="You're not a member of an organization yet"
         description={
@@ -160,7 +160,6 @@ function FirstRequestGuide({ isOperator }: { isOperator: boolean }) {
   return <SetupGuide canServeRequests={canServeRequests} />
 }
 
-const SAVINGS_PATH = "/router-savings"
 const MEMORY_USAGE_PATH = "/memory-usage"
 
 /**
@@ -187,8 +186,6 @@ const TABS: SessionsTab[] = [
     surface: "usage",
     view: "requests",
   },
-  // What the subagent router saved, over a window of its own.
-  { path: SAVINGS_PATH, label: "Router savings", surface: "subagent_savings" },
   // The calls memory made to providers Otari does not run, over a window of its own.
   { path: MEMORY_USAGE_PATH, label: "Memory providers", surface: "memory" },
 ]
@@ -250,7 +247,7 @@ function SessionsLayout() {
   return (
     <div className="flex flex-col">
       <PageIntro
-        title="Sessions"
+        title="Traces"
         action={
           workspaceFilter ? (
             <div inert={isCovered}>
@@ -263,7 +260,7 @@ function SessionsLayout() {
         {tabs.length > 1 ? (
           <div className="pb-5">
             <ViewTabs
-              label="Sessions views"
+              label="Traces views"
               tabs={tabs.map((tab) => ({
                 to: tab.path,
                 label: tab.label,

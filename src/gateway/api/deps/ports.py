@@ -39,6 +39,8 @@ from gateway.ports.feedback_delivery_port import FeedbackDeliveryPort
 from gateway.ports.growth_signal_port import GrowthSignalPort
 from gateway.ports.identity_provider_port import IdentityProviderPort
 from gateway.ports.model_provider_port import ModelProviderPort
+from gateway.ports.signup_address_port import SignupAddressPort
+from gateway.ports.signup_challenge_port import SignupChallengePort
 from gateway.ports.signup_invite_port import SignupInvitePort
 from gateway.ports.telemetry_storage_port import TelemetryStoragePort
 
@@ -210,12 +212,33 @@ def account_country_port_on(request: Request, db: AsyncSession) -> AccountCountr
     return get_container(request).resolve(AccountCountryPort, db)
 
 
+def get_signup_address_port(container: ContainerDep) -> SignupAddressPort:
+    """Resolve the address policy without opening a database session."""
+    return container.resolve(SignupAddressPort, None)
+
+
+SignupAddressPortDep = Annotated[SignupAddressPort, Depends(get_signup_address_port)]
+
+
+def get_signup_challenge_port(container: ContainerDep) -> SignupChallengePort:
+    """Resolve the signup challenge without opening a database session."""
+    return container.resolve(SignupChallengePort, None)
+
+
+SignupChallengePortDep = Annotated[SignupChallengePort, Depends(get_signup_challenge_port)]
+
+
 def get_signup_invite_port(
     db: Annotated[AsyncSession, Depends(get_db)],
+    uow: UnitOfWorkDep,
     container: ContainerDep,
 ) -> SignupInvitePort:
-    """Resolve the signup-invite adapter this build bound at startup."""
-    return container.resolve(SignupInvitePort, db)
+    """Resolve the signup-invite adapter this build bound at startup, on the request's session and Unit of Work.
+
+    The port's obligations require an implementation to read through the request's own Unit of Work
+    and hold the invitation it answers for, so a build that binds one needs it reachable.
+    """
+    return container.resolve(SignupInvitePort, db, uow=uow)
 
 
 SignupInvitePortDep = Annotated[SignupInvitePort, Depends(get_signup_invite_port)]

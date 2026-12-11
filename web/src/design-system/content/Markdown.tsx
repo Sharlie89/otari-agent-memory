@@ -1,5 +1,9 @@
 import type { ComponentPropsWithoutRef, ReactNode } from "react"
-import ReactMarkdown, { type Components, type ExtraProps } from "react-markdown"
+import ReactMarkdown, {
+  type Components,
+  type ExtraProps,
+  type Options,
+} from "react-markdown"
 import remarkGfm from "remark-gfm"
 
 /**
@@ -15,7 +19,7 @@ import remarkGfm from "remark-gfm"
  * It also fixed a drift the old shape could not prevent. The headings were set
  * with `@apply text-display-sub`, and globals.css's own comment records why:
  * "Generated markup carries no class, so this reaches the role with `@apply`
- * rather than by wearing it" -- and that those values "had already stopped
+ * rather than by wearing it", and that those values "had already stopped
  * tracking the scale once". Here the heading *wears* the role, and `h3`/`h4`
  * turned out to be `text-title` exactly (16/24 at 550), which they had been
  * hand-spelling.
@@ -104,6 +108,8 @@ const PROSE: Components = {
 export function Markdown({
   children,
   components,
+  remarkPlugins = [],
+  rehypePlugins,
   className = "",
 }: {
   /** The Markdown source. */
@@ -116,6 +122,8 @@ export function Markdown({
    * arrives through this.
    */
   components?: Components
+  remarkPlugins?: NonNullable<Options["remarkPlugins"]>
+  rehypePlugins?: NonNullable<Options["rehypePlugins"]>
   /** Layout and measure at the call site. Not for restyling the prose. */
   className?: string
 }): ReactNode {
@@ -133,7 +141,8 @@ export function Markdown({
       className={`text-base leading-[1.625rem] text-foreground [&>*:first-child]:mt-0 ${className}`}
     >
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
+        remarkPlugins={[remarkGfm, ...remarkPlugins]}
+        rehypePlugins={rehypePlugins}
         components={{ ...PROSE, ...components }}
       >
         {children}

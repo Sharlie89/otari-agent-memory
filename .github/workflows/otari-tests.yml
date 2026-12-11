@@ -19,6 +19,8 @@ on:
       - 'cliff.toml'
       # A unit test runs this workflow's shell steps.
       - '.github/workflows/otari-release.yml'
+      # A unit test runs the dashboard workflow's lockfile check.
+      - '.github/workflows/otari-dashboard.yml'
       # A unit test maps every frontend-standards heading to the review rung
       # that carries it, so a drift between the two has to fail here.
       - '.github/skills/frontend-standards/**'
@@ -46,6 +48,8 @@ on:
       - 'cliff.toml'
       # A unit test runs this workflow's shell steps.
       - '.github/workflows/otari-release.yml'
+      # A unit test runs the dashboard workflow's lockfile check.
+      - '.github/workflows/otari-dashboard.yml'
       # A unit test maps every frontend-standards heading to the review rung
       # that carries it, so a drift between the two has to fail here.
       - '.github/skills/frontend-standards/**'
@@ -84,6 +88,8 @@ jobs:
 
     - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
       with:
+        version-file: pyproject.toml
+        resolution-strategy: lowest
         python-version: 3.14
         activate-environment: true
 
@@ -120,6 +126,8 @@ jobs:
 
     - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
       with:
+        version-file: pyproject.toml
+        resolution-strategy: lowest
         python-version: 3.14
         activate-environment: true
 
@@ -153,6 +161,8 @@ jobs:
 
     - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
       with:
+        version-file: pyproject.toml
+        resolution-strategy: lowest
         python-version: 3.14
         activate-environment: true
 
@@ -173,6 +183,8 @@ jobs:
 
     - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
       with:
+        version-file: pyproject.toml
+        resolution-strategy: lowest
         python-version: 3.14
         activate-environment: true
 

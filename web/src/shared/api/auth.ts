@@ -5,7 +5,10 @@ import {
   useQueryClient,
 } from "@tanstack/react-query"
 import type {
+  AccessTokensResponse,
   CallerIdentity,
+  CreateAccessTokenRequest,
+  CreatedAccessToken,
   DeleteAccountRequest,
   MailedLinkStatusResponse,
   OrganizationContext,
@@ -31,6 +34,7 @@ import {
   useOrganizationContext,
 } from "@/shared/api/organizations"
 import {
+  ACCESS_TOKENS,
   MAILED_LINK_STATUS,
   NO_RETRY,
   ORGANIZATION_MEMBERS,
@@ -67,12 +71,12 @@ export function useRotateMasterKey() {
  * so the Members page would otherwise show the row it fetched before the claim
  * for the rest of its `staleTime`. That one is invalidated here.
  *
- * The third is the membership context's `caller`, which carries the two facts
- * the account page builds its form from: the address, and `has_password`. Both
- * move on this call and the account page has to see them move, or the card that
- * just set a first password goes on offering to set one. Seeded from the
- * response before being invalidated, for the reason `useUpdateProfile` does the
- * same: the page settles on the same tick rather than a round trip later.
+ * The third is the membership context's `caller`, which the account page builds
+ * its form from. The address and `has_password` both move on this call and the
+ * account page has to see them move, or the card that just set a first password
+ * goes on offering to set one. Seeded from the response before being
+ * invalidated, for the reason `useUpdateProfile` does the same: the page
+ * settles on the same tick rather than a round trip later.
  *
  * Every *other* session this identity holds is revoked server-side; this one is
  * kept, so no 401 follows.
@@ -144,7 +148,7 @@ export function useSessionCaller(): CallerIdentity | undefined {
  * Change the name the signed-in identity goes by (`PATCH /v1/auth/profile`).
  *
  * Always the caller's own identity: the endpoint takes no id. `null` clears the
- * name, which is the state a roster entry added by address starts in, and every
+ * name, which is the state an invited member's entry starts in, and every
  * surface that draws a person falls back to the address from there.
  *
  * Three caches carry that name. The membership context is where the sidebar
@@ -312,6 +316,42 @@ export function useDeletePasskey() {
       }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: [PASSKEYS] })
+    },
+  })
+}
+
+/** The signed-in identity's own access tokens. Never a token itself. */
+export function useAccessTokens() {
+  return useQuery({
+    queryKey: [ACCESS_TOKENS],
+    queryFn: () => apiFetch<AccessTokensResponse>("/auth/access-tokens"),
+    staleTime: 60_000,
+  })
+}
+
+/** Mint an access token. The answer carries the token, which no later read does. */
+export function useCreateAccessToken() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (body: CreateAccessTokenRequest) =>
+      apiFetch<CreatedAccessToken>("/auth/access-tokens", {
+        method: "POST",
+        body: JSON.stringify(body),
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: [ACCESS_TOKENS] })
+    },
+  })
+}
+
+/** Revoke one of the caller's access tokens. */
+export function useDeleteAccessToken() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (id: string) =>
+      apiFetch<void>(`/auth/access-tokens/${id}`, { method: "DELETE" }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: [ACCESS_TOKENS] })
     },
   })
 }

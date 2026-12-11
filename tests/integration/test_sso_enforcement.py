@@ -16,6 +16,7 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlmodel import col
 
+from _mail_support import RecordingTransport, configure_mail
 from gateway.adapters.identity_provider_adapter import DeploymentIdentityProviderAdapter
 from gateway.core.config import API_ROOT, OAUTH_PROVIDERS, GatewayConfig
 from gateway.core.tokens import hash_token
@@ -495,7 +496,6 @@ async def test_demoting_the_break_glass_owner_ends_the_session_the_exception_kep
         organization_member_id=membership.id,
         request=ActiveOrganizationMemberUpdateRequest(role="member"),
         sso_enforcement=_connection_service(async_db),
-        open_signup=False,
     )
 
     assert await _live_session_count(async_db, exempt.id) == 0
@@ -545,7 +545,6 @@ async def test_a_demotion_whose_revocation_fails_does_not_stand(
             organization_member_id=membership.id,
             request=ActiveOrganizationMemberUpdateRequest(role="member"),
             sso_enforcement=enforcement,
-            open_signup=False,
         )
 
     kept = await OrganizationMemberRepository(async_db).get_active_by_organization_and_user(organization_id, exempt_id)
@@ -1559,8 +1558,9 @@ async def test_requesting_a_password_reset_cannot_be_told_apart_from_an_unknown_
     async_db: AsyncSession,
     test_config: GatewayConfig,
     monkeypatch: pytest.MonkeyPatch,
+    recorded_mail: RecordingTransport,
 ) -> None:
-    monkeypatch.setattr(test_config, "mail_transport", "console")
+    configure_mail(monkeypatch, test_config)
     monkeypatch.setattr(test_config, "public_base_url", "https://otari.example.com")
     organization = await create_organization(async_db, slug="acme")
     organization.sso_required = True

@@ -44,7 +44,7 @@ in different directions. See ``web/src/features/auth/OAuthCallbackPage.tsx``.
 import hashlib
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
 
 from apron_auth import AuthorizationCallback, ProviderConfig, StoredStateClient
 from apron_auth.errors import (
@@ -126,18 +126,19 @@ assert set(_PROVIDERS) == set(OAUTH_PROVIDERS), "OAUTH_PROVIDERS and _PROVIDERS 
 
 
 def provider_label(provider: str) -> str:
-    """The provider's own name, cased the way it writes it, for a message.
+    """The provider's name as a person reading a message would recognize it.
 
-    An organization's own connection answers with what the person chose on the sign-in card, because
-    the value naming it is this deployment's key for an issuer and means nothing to whoever reads a
-    refusal. An otherwise unknown provider answers with the string it was given rather than raising:
-    the only caller is an error message, and a refusal that fails to render is worse than one naming
-    a provider nobody configured.
+    A provider this deployment configures answers with the name it writes itself. Every other
+    provider answers in domain terms: an organization's own connection is named for what a person
+    chose on the sign-in card, and anything else is named as a sign-in method. The value naming a
+    provider is this deployment's key for an issuer, so no answer carries it.
     """
     known = _PROVIDERS.get(provider)
     if known is not None:
         return known.label
-    return "company sign-in" if is_organization_connection_provider(provider) else provider
+    if is_organization_connection_provider(provider):
+        return "company sign-in"
+    return "another sign-in method"
 
 
 def trusts_email_claim(provider: str) -> bool:
@@ -423,26 +424,7 @@ def require_configured(config: GatewayConfig, provider: str) -> None:
     try:
         _provider_config(config, provider, client_id, client_secret)
     except ConfigurationError:
-        # Two settings of public_base_url reach the library's one refusal, and an operator told to
-        # set https on an address that is already https has nowhere to go. The credential case is
-        # asked here rather than read back off the library's message.
-        if _address_carries_credentials(config):
-            raise OAuthNotConfiguredError.address_carries_credentials(provider) from None
         raise OAuthNotConfiguredError.insecure_address(provider) from None
-
-
-def _address_carries_credentials(config: GatewayConfig) -> bool:
-    """Whether this deployment's own address embeds a user or a password.
-
-    An address this cannot parse carries nothing to report, and the refusal it is deciding between
-    is the right answer for it either way: this only runs once the library has already refused the
-    redirect URI the address built.
-    """
-    try:
-        parsed = urlsplit(config.public_base_url or "")
-    except ValueError:
-        return False
-    return parsed.username is not None or parsed.password is not None
 
 
 def _credentials(config: GatewayConfig, provider: str) -> tuple[str, str]:

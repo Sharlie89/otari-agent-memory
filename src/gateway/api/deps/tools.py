@@ -52,10 +52,16 @@ from gateway.repositories.tenancy import (
     WorkspaceRepository,
 )
 from gateway.repositories.tools import (
+    McpOAuthFlowRepository,
+    McpServerAliasRepository,
+    McpServerRequestRepository,
     McpUserConnectionRepository,
     OrgWebSearchKeyRepository,
     SearchToolRepository,
     WorkspaceCodeExecutionPolicyRepository,
+    WorkspaceMcpServerGrantRepository,
+    WorkspaceMcpServerOverrideRepository,
+    WorkspaceMcpServerRepository,
     WorkspaceWebSearchKeyOverrideRepository,
 )
 from gateway.repositories.usage_and_telemetry import (
@@ -105,13 +111,18 @@ from gateway.services.tools import (
     DirectToolRate,
     DirectToolService,
     DirectToolUsage,
+    McpServerFold,
+    McpToolListings,
     McpUserTokens,
+    McpWorkspaceServers,
+    OrganizationMcpServerWorkspaceService,
     SearchCatalogCaller,
     SearchToolService,
     ToolRateInForce,
     WebSearchKeyService,
     WorkspaceCodeExecutionPolicies,
     WorkspaceCodeExecutionPolicyService,
+    WorkspaceMcpServerUrls,
     WorkspaceSearchKeys,
     web_search_configured,
 )
@@ -204,6 +215,15 @@ async def get_workspace_mcp_servers(db: Annotated[AsyncSession, Depends(get_db)]
 WorkspaceMcpServersDep = Annotated[WorkspaceMcpServers, Depends(get_workspace_mcp_servers)]
 
 
+def get_mcp_tool_listings(request: Request) -> McpToolListings | None:
+    """The app's kept MCP tool listings, or ``None`` outside the app's lifespan, where discovery keeps nothing."""
+    listings: McpToolListings | None = getattr(request.app.state, "mcp_tool_listings", None)
+    return listings
+
+
+McpToolListingsDep = Annotated[McpToolListings | None, Depends(get_mcp_tool_listings)]
+
+
 def get_web_provider_client(request: Request) -> httpx.AsyncClient:
     """The client the web tools' providers are called through, which the app's lifespan builds and closes."""
     client: httpx.AsyncClient | None = getattr(request.app.state, "web_provider_client", None)
@@ -251,6 +271,25 @@ def get_web_search_key_service(
 
 
 WebSearchKeyServiceDep = Annotated[WebSearchKeyService, Depends(get_web_search_key_service)]
+
+
+def get_organization_mcp_server_workspaces(
+    uow: Annotated[UnitOfWork, Depends(get_unit_of_work)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> OrganizationMcpServerWorkspaceService:
+    """Build the service showing an organization's MCP server across its workspaces, on the request's Unit of Work."""
+    return OrganizationMcpServerWorkspaceService(
+        uow,
+        servers=WorkspaceMcpServerRepository(uow),
+        overrides=WorkspaceMcpServerOverrideRepository(uow),
+        organizations=OrganizationService(db, membership_listener=None),
+        lock_workspace=WorkspaceRepository(db).lock,
+    )
+
+
+OrganizationMcpServerWorkspacesDep = Annotated[
+    OrganizationMcpServerWorkspaceService, Depends(get_organization_mcp_server_workspaces)
+]
 
 
 def get_workspace_search_keys(db: Annotated[AsyncSession, Depends(get_db)]) -> WorkspaceSearchKeys:
@@ -653,3 +692,37 @@ def get_direct_tool_availability(
 
 
 DirectToolAvailabilityDep = Annotated[DirectToolAvailability, Depends(get_direct_tool_availability)]
+
+
+def get_mcp_workspace_servers(db: Annotated[AsyncSession, Depends(get_db)]) -> McpWorkspaceServers:
+    """Build the reader of the MCP servers a workspace reaches, its organization's too, on the request's session."""
+    return McpWorkspaceServers(
+        WorkspaceMcpServerRepository(db), WorkspaceMcpServerOverrideRepository(db), McpServerAliasRepository(db)
+    )
+
+
+McpWorkspaceServersDep = Annotated[McpWorkspaceServers, Depends(get_mcp_workspace_servers)]
+
+
+def build_workspace_mcp_server_urls(uow: UnitOfWork) -> WorkspaceMcpServerUrls:
+    """Build the read of where a workspace's MCP servers are, its organization's too, on a Unit of Work."""
+    return WorkspaceMcpServerUrls(
+        WorkspaceMcpServerRepository(uow),
+        McpWorkspaceServers(
+            WorkspaceMcpServerRepository(uow), WorkspaceMcpServerOverrideRepository(uow), McpServerAliasRepository(uow)
+        ),
+        WorkspaceRepository(uow).get_organization_id,
+    )
+
+
+def build_mcp_server_fold(db: AsyncSession) -> McpServerFold:
+    """Build the fold of workspaces' copies into an organization's MCP server, on the caller's session."""
+    return McpServerFold(
+        servers=WorkspaceMcpServerRepository(db),
+        grants=WorkspaceMcpServerGrantRepository(db),
+        overrides=WorkspaceMcpServerOverrideRepository(db),
+        aliases=McpServerAliasRepository(db),
+        connections=McpUserConnectionRepository(db),
+        flows=McpOAuthFlowRepository(db),
+        requests=McpServerRequestRepository(db),
+    )

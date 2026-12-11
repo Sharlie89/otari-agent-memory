@@ -21,7 +21,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from gateway.core.addresses import normalized_address
 from gateway.core.env import otari_env
-from gateway.core.link_urls import normalize_link_url
+from gateway.core.link_urls import normalize_base_url, normalize_link_url, strip_path_slashes
 from gateway.core.settings.api_keys import ApiKeySettings
 from gateway.core.settings.budgets import BudgetSettings
 from gateway.core.settings.feedback import FeedbackSettings
@@ -41,6 +41,7 @@ from gateway.core.settings_view import OMITTED, SECRET, SettingsGroup, Shown
 from gateway.log_config import logger
 from gateway.models.routing import DeploymentLocality, InferenceOperation, RoutingConfig
 from gateway.models.tools import CodeExecutor, SandboxProvider
+from gateway.types.end_user_field import EndUserField
 from gateway.types.models_dev import MODELS_DEV_BASE_URL, normalize_models_dev_base_url
 
 API_KEY_HEADER = "Otari-Key"
@@ -84,6 +85,8 @@ TRACE_CONTENT_KEEP = "keep"
 # Response header naming one inference request, minted by the gateway. Clients use
 # it to correlate a response with its usage record.
 REQUEST_ID_HEADER = "Otari-Request-ID"
+REPORT_UNAVAILABLE_FILES_HEADER = "Otari-Report-Unavailable-Files"
+UNAVAILABLE_FILES_HEADER = "Otari-Unavailable-Files"
 # Response headers describing how a completion was served: the
 # provider instance that answered (its name, never its base URL), the model it
 # was sent, how many candidates were sent the request, whether a candidate other
@@ -182,7 +185,7 @@ VISION_STRATEGIES = ("describe", "ocr", "off")
 # Selectable mail transports, plus the two states that are not a transport:
 # "auto" derives one from whether SMTP is configured, "none" turns mail off
 # even when it is. See GatewayConfig.mail_transport.
-MAIL_TRANSPORT_SETTINGS = ("auto", "smtp", "console", "none")
+MAIL_TRANSPORT_SETTINGS = ("auto", "smtp", "none")
 
 # Upstreams POST /api/v1/decisions can dispatch to. All answer TypeSafe's
 # question-and-answer shape, which OpenRouter's alpha Decisions API and
@@ -558,16 +561,6 @@ class ModelCapabilityConfig(BaseModel):
     )
 
 
-def _strip_path_slashes(url: str) -> str:
-    """Drop trailing slashes from a URL's path, leaving any query as written.
-
-    A slash at the end of a query value (``?edge=team/``) is part of that value,
-    and stripping the whole string would hand every link a different one.
-    """
-    location, separator, query = url.partition("?")
-    return f"{location.rstrip('/')}{separator}{query}"
-
-
 def _host_of(url: str | None) -> str:
     """The bare hostname of an absolute URL, or "" if there isn't one.
 
@@ -867,6 +860,13 @@ class GatewayConfig(
         default=False,
         description="Enable Prometheus metrics endpoint at /metrics",
     )
+    metrics_require_api_key: Annotated[bool, Shown(SettingsGroup.GENERAL)] = Field(
+        default=False,
+        description=(
+            "Serve /metrics only to the master key or an API key holding the metrics:read scope, "
+            "sent as a bearer token. Off by default, which answers anyone who can reach the port."
+        ),
+    )
     accept_incoming_trace_context: Annotated[bool, Shown(SettingsGroup.GENERAL)] = Field(
         default=False,
         description=(
@@ -1005,20 +1005,19 @@ class GatewayConfig(
         description=(
             "Which transport delivers outgoing mail: 'auto' (default) uses SMTP when "
             "smtp_host and mail_from_email are both set and sends nothing otherwise, "
-            "'smtp' requires them and refuses to start without them, 'console' logs "
-            "each message instead of delivering it (local development only: the log "
-            "line contains the message body, including the invitation or reset token "
-            "in its link), and 'none' turns mail off even where SMTP is configured."
+            "'smtp' requires them and refuses to start without them, and 'none' turns "
+            "mail off even where SMTP is configured."
         ),
     )
     public_base_url: Annotated[str | None, Shown(SettingsGroup.MAIL)] = Field(
         default=None,
         description=(
-            "This deployment's own externally-reachable URL, with no trailing slash "
-            "(e.g. 'https://otari.example.com'). Used to build absolute links in outgoing "
-            "email (an invitation's accept link) and to derive the WebAuthn relying-party "
-            "ID a passkey is bound to; nothing else here needs to describe its own "
-            "address, since every other reference is relative to the request."
+            "This deployment's own externally-reachable URL, for example "
+            "'https://otari.example.com'. It has to be absolute and carry no query string, "
+            "fragment or whitespace, and it is refused at startup otherwise. Write it with no "
+            "trailing slash. Every absolute URL naming this deployment is built from it, which "
+            "covers the links in outgoing email, the redirect URI a provider returns a browser "
+            "to, and the WebAuthn relying-party ID a passkey is bound to."
         ),
     )
     smtp_host: Annotated[str | None, Shown(SettingsGroup.MAIL)] = Field(
@@ -1059,7 +1058,8 @@ class GatewayConfig(
         description=(
             "Whether an unknown address may create an account with its own organization and "
             "workspace. It applies to POST /api/v1/auth/signup and to a first OAuth sign-in. "
-            "False (the default) limits both to addresses an admin already added. A single-tenant "
+            "False (the default) limits both to an address an organization still wants: an active member, "
+            "or an invitee with a pending invitation. A single-tenant "
             "deployment needs this, because otherwise anyone who can reach the dashboard can "
             "register. True suits a deployment that serves many tenants. The signup form also "
             "requires mail, because a new account cannot sign in until its address is verified. "
@@ -1215,7 +1215,7 @@ class GatewayConfig(
     models_dev_base_url: Annotated[str, Shown(SettingsGroup.MODELS)] = Field(
         default=MODELS_DEV_BASE_URL,
         description=(
-            "Where the models.dev catalog is fetched from. The default is Mozilla.ai's fork, which "
+            "Where the models.dev catalog is fetched from. The default is Mozilla AI's fork, which "
             "publishes models.dev's catalog plus the models it does not list yet. Set "
             "https://models.dev to read models.dev itself, or a mirror that serves the same paths."
         ),
@@ -1300,6 +1300,24 @@ class GatewayConfig(
         default=512 * 1024 * 1024,
         ge=1,
         description="Maximum size in bytes for a single uploaded file.",
+    )
+    files_workspace_max_bytes: Annotated[int | None, Shown(SettingsGroup.FILES)] = Field(
+        default=1024 * 1024 * 1024,
+        ge=1,
+        description=(
+            "Most bytes of uploads one workspace may hold at once (1 GB by default), counting files not yet "
+            "deleted or expired. An upload that would go past it is refused with 413, and nothing stored is "
+            "deleted. Null in the config file sets no limit."
+        ),
+    )
+    files_workspace_max_files: Annotated[int | None, Shown(SettingsGroup.FILES)] = Field(
+        default=500,
+        ge=1,
+        description=(
+            "Most uploads one workspace may hold at once (500 by default), counting files not yet deleted or "
+            "expired. An upload past it is refused with 413, and nothing stored is deleted. "
+            "Null in the config file sets no limit."
+        ),
     )
     files_gemini_inline_max_bytes: Annotated[int, Shown(SettingsGroup.FILES)] = Field(
         default=16 * 1024 * 1024,
@@ -1422,6 +1440,13 @@ class GatewayConfig(
             "local models behind OpenAI-compatible servers."
         ),
     )
+    model_end_user_fields: Annotated[dict[str, EndUserField], OMITTED] = Field(
+        default_factory=dict,
+        description=(
+            "Per-model end-user field overrides (provider:model -> default, none, safety_identifier "
+            "or user). Use when a deployment accepts a different field than its provider's default."
+        ),
+    )
     sandbox_url: Annotated[str | None, Shown(SettingsGroup.TOOLS)] = Field(
         default=None,
         description=(
@@ -1444,6 +1469,16 @@ class GatewayConfig(
             "its whole deadline and the bound is what stops a hung vendor from taking the "
             "threads the rest of the process needs. Sized once, so config or environment "
             "only. Does not apply to the remote guardrails service."
+        ),
+    )
+    organization_guardrails_need_own_credentials: Annotated[bool, Shown(SettingsGroup.TOOLS)] = Field(
+        default=False,
+        description=(
+            "Refuse an organization's guardrail definition that leaves a credential to this deployment's "
+            "environment (LAKERA_API_KEY, OPENAI_API_KEY, WATSONX_APIKEY and the like), so no organization's "
+            "checks run on the operator's vendor accounts. Off, a definition may leave a credential to the "
+            "environment unless it names its own endpoint. A definition stored before it was turned on stops "
+            "running until it is given its credentials."
         ),
     )
     tools_header: Annotated[str | None, Shown(SettingsGroup.TOOLS)] = Field(
@@ -1474,10 +1509,10 @@ class GatewayConfig(
         max_length=255,
         description=(
             "Sandbox image this deployment asks the code-execution backend to run "
-            "(e.g. 'mzdotai/otari-sandbox-container:latest'), or with sandbox_provider 'e2b' the E2B "
-            "template's name or id. When unset, nothing is asked for and the backend runs whatever it "
-            "runs by default. A workspace policy or a direct run may name a different image only if "
-            "sandbox_allowed_session_images lists it."
+            "(e.g. 'mzdotai/otari-sandbox-container:latest'), with sandbox_provider 'e2b' the E2B "
+            "template's name or id, or with sandbox_provider 'boxd' a boxd snapshot's name. When unset, "
+            "nothing is asked for and the backend runs whatever it runs by default. A workspace policy or a "
+            "direct run may name a different image only if sandbox_allowed_session_images lists it."
         ),
     )
     sandbox_allowed_session_images: Annotated[str | None, Shown(SettingsGroup.TOOLS)] = Field(
@@ -1485,9 +1520,10 @@ class GatewayConfig(
         description=(
             "Comma-separated sandbox images a workspace's code-execution policy may pin and a direct run "
             "may name as its environment (e.g. 'mzdotai/otari-sandbox-container:latest,ghcr.io/acme/sandbox:2', "
-            "or E2B template names with sandbox_provider 'e2b'). Deliberately not editable from the "
-            "dashboard: it is the operator's supply-chain allow-list, and sandbox_session_image is always "
-            "pinnable whether or not it appears here. When unset, a workspace may not pin an image at all."
+            "E2B template names with sandbox_provider 'e2b', or boxd snapshot names with sandbox_provider "
+            "'boxd'). Deliberately not editable from the dashboard: it is the operator's supply-chain "
+            "allow-list, and sandbox_session_image is always pinnable whether or not it appears here. "
+            "When unset, a workspace may not pin an image at all."
         ),
     )
     sandbox_environments: Annotated[dict[str, SandboxEnvironmentConfig], OMITTED] = Field(
@@ -1504,7 +1540,8 @@ class GatewayConfig(
             "What runs the code a code-execution tool call asks for: 'protocol' (the default) speaks the "
             "published code-execution protocol to the backend at sandbox_url, which is a container the "
             "operator runs; 'e2b' drives E2B's hosted sandboxes from this process and needs no sandbox_url, "
-            "only the e2b extra and E2B_API_KEY."
+            "only the e2b extra and E2B_API_KEY; 'boxd' does the same with boxd's isolated cloud machines, "
+            "and needs the boxd extra and BOXD_API_KEY."
         ),
     )
     sandbox_container_idle_ttl_sec: Annotated[int, Shown(SettingsGroup.TOOLS)] = Field(
@@ -1600,7 +1637,7 @@ class GatewayConfig(
 
         ``ui_base_url`` when set, ``public_base_url`` otherwise, empty when neither is.
         """
-        return _strip_path_slashes((self.ui_base_url or "").strip()) or _strip_path_slashes(
+        return strip_path_slashes((self.ui_base_url or "").strip()) or strip_path_slashes(
             (self.public_base_url or "").strip()
         )
 
@@ -1625,7 +1662,7 @@ class GatewayConfig(
 
     @property
     def effective_mail_transport(self) -> str:
-        """Which transport a send would actually use: ``smtp``, ``console`` or ``none``.
+        """Which transport a send would actually use: ``smtp`` or ``none``.
 
         Answers what a send *would use*, never what was asked for, and it stays
         the same answer whether or not :meth:`validate_mail_transport` was ever
@@ -1642,7 +1679,7 @@ class GatewayConfig(
         transport at all otherwise.
         """
         configured = self.mail_transport.strip().lower()
-        if configured in {"console", "none"}:
+        if configured == "none":
             return configured
         # 'auto' and an explicit 'smtp' resolve identically, because what SMTP
         # needs to exist does not depend on how it was asked for. They differ
@@ -2382,38 +2419,28 @@ class GatewayConfig(
             msg = f"models_dev_base_url {exc}"
             raise ValueError(msg) from None
 
+    @field_validator("public_base_url")
+    @classmethod
+    def _validate_public_base_url(cls, value: str | None) -> str | None:
+        """Reject an address no absolute URL naming this deployment could be built from.
+
+        A query string is refused, because what is built from this value is joined to it by plain
+        concatenation and a query would then sit in the middle of the result.
+
+        NOTE: A trailing slash is kept, so a caller strips it itself.
+        """
+        return normalize_base_url(value, "public_base_url", allow_query=False, strip_slashes=False)
+
     @field_validator("ui_base_url")
     @classmethod
     def _validate_ui_base_url(cls, value: str | None) -> str | None:
         """Reject an interface address a browser could not be sent to.
 
-        Absolute, so that what this builds is absolute too: the same value has to
-        survive a redirect and an inbox, and a relative reference means nothing
-        in the second. A path-prefixed interface writes the whole URL, the way
-        ``public_base_url`` already does. A query string is kept, since an edge
-        that serves one interface for several deployments may need each link to
-        say which one built it; ``ui_link`` joins it to each link's own query.
+        A query string is kept, because an edge serving one interface for several deployments needs
+        each link to say which one built it, and joining places it ahead of a link's own query.
+        Trailing slashes come off the path, because that joining does not remove them.
         """
-        stripped = (value or "").strip()
-        if not stripped:
-            return None
-        normalized = _strip_path_slashes(stripped)
-        if not normalized:
-            # Slashes alone, which would otherwise strip to empty and read as
-            # unset. Refused rather than silently answered by public_base_url.
-            msg = f"ui_base_url must be an absolute http(s) URL, got '{value}'"
-            raise ValueError(msg)
-        if "#" in normalized:
-            msg = "ui_base_url must carry no fragment"
-            raise ValueError(msg)
-        parsed = urlsplit(normalized)
-        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-            msg = f"ui_base_url must be an absolute http(s) URL, got '{value}'"
-            raise ValueError(msg)
-        if parsed.username is not None or parsed.password is not None:
-            msg = "ui_base_url must carry no username or password"
-            raise ValueError(msg)
-        return normalized
+        return normalize_base_url(value, "ui_base_url", allow_query=True, strip_slashes=True)
 
     @field_validator("mail_transport")
     @classmethod
@@ -2451,6 +2478,13 @@ class GatewayConfig(
             raise ValueError(msg)
         return executor.value
 
+    @field_validator("model_end_user_fields", mode="before")
+    @classmethod
+    def _normalize_end_user_fields(cls, value: object) -> object:
+        if not isinstance(value, dict):
+            return value
+        return {key: field.strip().lower() if isinstance(field, str) else field for key, field in value.items()}
+
     @field_validator("vision_strategy")
     @classmethod
     def _validate_vision_strategy(cls, value: str) -> str:
@@ -2471,16 +2505,6 @@ class GatewayConfig(
         failure never waits until someone presses Invite.
         """
         configured = self.mail_transport.strip().lower()
-        if configured == "console":
-            # Once, at load, rather than per send: an operator who selected this
-            # deliberately does not need it repeated, but one who inherited it
-            # from a copied config needs to see it at least once, because the
-            # log it writes carries the token in every link it "delivers".
-            logger.warning(
-                "mail_transport is 'console': outgoing mail is written to the log, token-bearing "
-                "links included, and delivered to nobody. Use 'smtp' to actually send."
-            )
-            return
         # The *configured* value, not the effective one: an explicit 'smtp' that
         # cannot be built now resolves to 'none', which is precisely the state
         # this refuses. Keying on the effective value would make the check

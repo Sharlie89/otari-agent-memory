@@ -8,6 +8,7 @@ from gateway.api.routes import (
     agent_telemetry,
     aliases,
     audio,
+    auth_access_tokens,
     auth_account,
     auth_oauth,
     auth_password,
@@ -43,6 +44,7 @@ from gateway.api.routes import (
     mcp_connections,
     mcp_server_requests,
     messages,
+    metrics,
     model_overrides,
     models,
     moderations,
@@ -71,6 +73,7 @@ from gateway.api.routes import (
     search_tools,
     settings,
     subagent_savings,
+    tinfoil,
     tool_settings,
     tools,
     usage,
@@ -85,6 +88,9 @@ from gateway.api.routes import (
     workspace_web_search,
     workspaces,
 )
+
+# Re-exported for the entrypoint, which starts it as a lifespan worker and may not import a route module.
+from gateway.api.routes._job_settlement import run_job_settlement_sweeper
 from gateway.container import Container
 from gateway.core.config import API_ROOT, OTLP_ROOT, GatewayConfig
 from gateway.core.feature import CoreFeature
@@ -105,6 +111,9 @@ def register_routers(app: FastAPI, config: GatewayConfig) -> None:
     app.include_router(otlp.router, prefix=OTLP_ROOT)
     # The pre-/api root, refused with a pointer to its successor.
     app.include_router(retired_root.router)
+    # At the origin's root, where a scraper looks.
+    if config.enable_metrics:
+        app.include_router(metrics.router)
 
 
 def _register_contributed_routers(api: APIRouter, container: Container) -> None:
@@ -149,11 +158,14 @@ _CORE_ROUTERS: tuple[APIRouter, ...] = (
     # ceremony route that answers 503 still says passkeys exist here.
     auth_webauthn.router,
     auth_oauth.router,
+    auth_access_tokens.router,
     embeddings.router,
     images.router,
     audio.router,
     rerank.router,
     moderations.router,
+    # Encrypted requests a client attested itself, relayed without being read.
+    tinfoil.router,
     files.router,
     decisions.router,
     # One decision call, billed here like a decisions call. Open to any key,
@@ -221,6 +233,7 @@ _CORE_ROUTERS: tuple[APIRouter, ...] = (
     workspace_member_budget_policies.router,
     workspace_activation.router,
     workspace_mcp_servers.router,
+    workspace_mcp_servers.organization_router,
     mcp_connections.router,
     mcp_connections.session_router,
     mcp_connections.callback_router,
@@ -281,3 +294,6 @@ def _register_core_routers(api: APIRouter, config: GatewayConfig, enabled_featur
     for feature in enabled_features:
         for feature_router in feature.routers(config):
             api.include_router(feature_router)
+
+
+__all__ = ["register_routers", "run_job_settlement_sweeper"]

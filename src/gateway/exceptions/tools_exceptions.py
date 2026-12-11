@@ -69,6 +69,31 @@ class WorkspaceMcpServerAlreadyExistsError(TenancyConflictError):
         super().__init__(f"Workspace {workspace_id} already has an MCP server named '{name}'")
 
 
+class McpServerNameTakenError(TenancyConflictError):
+    """Another server a workspace of the organization reaches already has this name.
+
+    A workspace reaches its own servers and its organization's under one set of names, since the tool
+    loop labels a server's tools by name.
+    """
+
+    def __init__(self, name: object):
+        super().__init__(f"An MCP server named '{name}' is already available to this organization's workspaces")
+
+
+class McpServerFoldError(TenancyValidationError):
+    """A fold that cannot be: only an organization's server takes the place of workspaces' copies."""
+
+
+class McpServerIsOrganizationsError(TenancyConflictError):
+    """A workspace route was asked to change its organization's server, which the organization defines."""
+
+    def __init__(self, name: object):
+        super().__init__(
+            f"MCP server '{name}' is your organization's: its owners and admins change it, and this workspace "
+            "changes only its own settings on it"
+        )
+
+
 class WorkspaceMcpServerUnsafeUrlError(TenancyValidationError):
     """The URL failed the same SSRF and TLS checks a request-body MCP server faces.
 
@@ -147,13 +172,14 @@ class McpServerRequestLimitError(TenancyError):
 
 
 class ContainerOnManagedCredentialError(TenancyValidationError):
-    """A request named a container on a provider account this gateway shares across workspaces."""
+    """A request named provider-side state on a provider account this gateway shares across workspaces."""
 
     def __init__(self) -> None:
         super().__init__(
             "container cannot be used on this route: it resolves to a provider account this gateway "
-            "manages on behalf of many workspaces, and a container id addresses state on that account "
-            "rather than on your workspace. Use a model served by your own provider key."
+            "manages on behalf of many workspaces, and a container, file or skill id addresses state "
+            "on that account rather than on your workspace. Attach the file as an input item, or use a "
+            "model served by your own provider key."
         )
 
 
@@ -227,11 +253,16 @@ class McpOAuthIssuerChangedError(McpConnectionSetupError):
 
     error_code = MCP_OAUTH_ISSUER_CHANGED
 
-    def __init__(self) -> None:
+    def __init__(self, *, organization: bool = False) -> None:
+        who = (
+            "An organization owner or admin must save the OAuth client again, under Settings on the server's "
+            "page in Organization > MCP servers,"
+            if organization
+            else "A workspace admin must save the OAuth client again, under Settings on the server's page,"
+        )
         super().__init__(
             "This server now sends sign-ins to a different authorization server than the one its OAuth client "
-            "was saved for. A workspace admin must save the OAuth client again, under Settings on the server's "
-            "page, to approve the new sign-in server."
+            f"was saved for. {who} to approve the new sign-in server."
         )
 
 
@@ -261,12 +292,27 @@ class McpSignInLinkNeedsSessionError(TenancyForbiddenError):
 
 
 class WorkspaceMcpServerCheckOriginError(TenancyValidationError):
-    """A connection check asked to send a stored server's credential to another origin than that server's."""
+    """A connection check asked to send a stored server's credential to another URL than that server's own."""
 
     def __init__(self) -> None:
         super().__init__(
-            "A stored server's credential is only sent to that server's own address. "
+            "A stored server's credential is only sent to that server's own URL. "
             "To test another address, enter a token for it."
+        )
+
+
+class WorkspaceMcpServerTokenRequiredError(TenancyValidationError):
+    """An edit gave a server a new URL and would have kept the token stored for the old one.
+
+    The token is write-only, so a manager who was never shown it could otherwise have it sent to an
+    address they chose. A new path on the same host counts, since a shared host routes paths to
+    different tenants.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(
+            "The stored token was entered for the server's old URL, so it is not sent to a new one. "
+            "Enter the token for the new URL, or remove the stored one."
         )
 
 
@@ -397,9 +443,8 @@ class WorkspaceWebSearchDomainsExcludedError(TenancyForbiddenError):
     The two lists are intersected rather than overridden, so this is the empty
     intersection: every domain the request asked for is one the workspace does
     not permit. Refused rather than run, because an empty effective allow-list
-    is read by ``_build_web_retrieval_backend`` as *no* allow-list (an empty list
-    is falsy), which would turn the narrowest possible policy into no policy at
-    all.
+    is read as *no* allow-list (an empty list is falsy), which would turn the
+    narrowest possible policy into no policy at all.
     """
 
     def __init__(self) -> None:
@@ -484,7 +529,7 @@ class WebSearchKeyOptionsUnreadableError(TenancyValidationError):
 
 
 class WebSearchKeySettingRefusedError(TenancyValidationError):
-    """A key's ``api_base`` or ``options`` its provider, or this deployment, does not take."""
+    """A key's ``api_base``, ``options`` or ``fetch_tool`` its provider, its kind or this deployment does not take."""
 
     def __init__(self, field: str, problem: str):
         super().__init__(f"{field}: {problem}")
@@ -619,34 +664,26 @@ class SearchToolSelectionError(TenancyValidationError):
     """
 
 
-class DirectSearchFieldRefusedError(TenancyValidationError):
-    """A direct search asking ``include_raw`` or ``provider_options`` of a call that does not run on any-search.
-
-    Such a call runs on the old search client: a key on a provider any-search
-    does not serve, an organization's or the legacy settings'.
-    """
-
-    def __init__(self, provider: str) -> None:
-        super().__init__(
-            f"include_raw and provider_options are not available yet for a {provider} search: leave them unset."
-        )
-
-
 class DirectToolFailedError(TenancyError):
     """The provider failed a direct tool call, or could not be reached.
 
     ``message`` is the provider's own account, for the usage row and the log
-    only: an old client's can quote the upstream body. ``headers`` carry the
-    failure's safe fields for the caller (decision 67), and ``upstream_status``
-    is the provider's HTTP status when it gave one.
+    only, since it can quote the upstream body. ``headers`` carry the failure's
+    safe fields for the caller (decision 67), and ``upstream_status`` is the
+    provider's HTTP status when it gave one. ``internal`` marks a failure the
+    gateway's side raised rather than the provider's answer, such as an
+    unexpected exception in the fetcher or a missing credential.
     """
 
     status_code = status.HTTP_502_BAD_GATEWAY
 
-    def __init__(self, message: str, *, headers: dict[str, str], upstream_status: int | None) -> None:
+    def __init__(
+        self, message: str, *, headers: dict[str, str], upstream_status: int | None, internal: bool = False
+    ) -> None:
         super().__init__(message)
         self.headers = headers
         self.upstream_status = upstream_status
+        self.internal = internal
 
 
 class DirectSearchFailedError(DirectToolFailedError):
@@ -668,11 +705,15 @@ class DirectFetchNotEnabledError(TenancyValidationError):
 
 
 class DirectFetchUrlRefusedError(TenancyValidationError):
-    """A direct fetch of a URL the gateway's own checks refuse: not a public http or https URL, or a private address."""
+    """A direct fetch of a URL the gateway's own checks refuse: not a public http or https URL, or a private address.
+
+    A host that does not resolve, or resolves to a private address, is refused the same way.
+    """
 
     def __init__(self) -> None:
         super().__init__(
-            "The URL cannot be fetched: it is not a valid public http or https URL, or it names a private address."
+            "The URL cannot be fetched: it is not a valid public http or https URL, "
+            "its host cannot be resolved, or it names a private address."
         )
 
 
@@ -730,13 +771,11 @@ class WebSearchOptionRefusedError(TenancyValidationError):
 class WebSearchCredentialRefusedError(TenancyError):
     """A workspace's search or fetch credential its provider cannot be called with as it is.
 
-    One without a key or base URL its provider needs, which the library or the
-    old code would fill from the server's own settings, so the deployment's key
-    or endpoint would serve the tenant; one without the key a provider with an
-    address of its own takes, whose calls would run keyless from the
-    deployment's address; or one naming a base URL the code that
-    serves its provider cannot use, which would send the tenant's key to the
-    provider's public endpoint instead. A 502: the fault is in a stored
+    One without a key or base URL its provider needs, which the library would
+    fill from the server's own settings, so the deployment's key or endpoint
+    would serve the tenant; or one without the key a provider with an address of
+    its own takes, whose calls would run keyless from the deployment's address.
+    A 502: the fault is in a stored
     credential, not in the request.
     """
 
@@ -755,12 +794,14 @@ __all__ = [
     "McpConnectionUnavailableError",
     "McpConnectionUpstreamError",
     "McpSignInRequiredError",
+    "McpServerNameTakenError",
+    "McpServerIsOrganizationsError",
+    "McpServerFoldError",
     "DirectFetchDomainRefusedError",
     "DirectFetchFailedError",
     "DirectFetchNotEnabledError",
     "DirectFetchUrlRefusedError",
     "DirectSearchFailedError",
-    "DirectSearchFieldRefusedError",
     "DirectToolCallError",
     "DirectToolFailedError",
     "FundsCheckFailedError",
@@ -788,6 +829,7 @@ __all__ = [
     "WorkspaceMcpServerAlreadyExistsError",
     "WorkspaceMcpServerLimitReachedError",
     "WorkspaceMcpServerNotFoundError",
+    "WorkspaceMcpServerTokenRequiredError",
     "WorkspaceMcpServerUnsafeUrlError",
     "WorkspaceWebSearchDomainsExcludedError",
 ]

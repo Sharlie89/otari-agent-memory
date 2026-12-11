@@ -17,7 +17,6 @@ from any_llm.types.messages import (
 )
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.exceptions import RequestValidationError
-from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -38,7 +37,12 @@ from gateway.api.deps import (
 from gateway.api.error_body import BodyHTTPException
 from gateway.api.key_scopes import key_scope, may_read_files
 from gateway.api.routes._guardrail_targets import messages_targets
-from gateway.api.routes._helpers import routing_signal, with_retry_hint
+from gateway.api.routes._helpers import (
+    InferenceBodyLimitRoute,
+    opening_digest,
+    routing_signal,
+    with_retry_hint,
+)
 from gateway.api.routes._idempotency import IdempotencyGuardDep, IdempotentReplay
 from gateway.api.routes._normalize import (
     container_copies_step,
@@ -68,8 +72,16 @@ from gateway.api.routes._request_tags import (
 )
 from gateway.api.routes._schema_derive import SESSION_LABEL_DESC, SESSION_LABEL_MAX_LENGTH, derive_request_base
 from gateway.api.routes._tools import _strip_gateway_fields
+from gateway.api.routes._unavailable_files import report_unavailable_files
 from gateway.core.config import MEMORY_HEADER, GatewayConfig
-from gateway.core.error_codes import INVALID_REQUEST, ErrorKind, body_fields_of, error_headers
+from gateway.core.error_codes import (
+    INVALID_REQUEST,
+    PRICING_REQUIRED,
+    ErrorKind,
+    body_fields_of,
+    error_code_of,
+    error_headers,
+)
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.core.usage import GatewayUsage
 from gateway.exceptions import TenancyError
@@ -84,6 +96,7 @@ from gateway.services.content_normalizer import stage_container_blocks
 from gateway.services.files import StagedFile
 from gateway.services.inference import (
     CONVERSATION_CACHE_KEY_FIELD,
+    InvocationClassifier,
     UpstreamFailure,
     bind_upstream_user,
     call_messages,
@@ -96,7 +109,7 @@ from gateway.services.inference import (
     with_upstream_user,
 )
 from gateway.services.log_writer import LogWriter
-from gateway.services.mcp_loop import RoundGate, ToolBackend
+from gateway.services.mcp_loop import LoopRounds, RoundGate, ToolBackend, prompt_chars
 from gateway.services.mcp_loop_messages import (
     MAX_TOOL_ITERATIONS_CAP,
     MCP_ACTIVITY_ID_PREFIX,
@@ -126,7 +139,7 @@ from gateway.types.key_scope import KeyScope
 from gateway.types.normalization_target import NormalizationTarget
 
 
-class _AnthropicErrorRoute(APIRoute):
+class _AnthropicErrorRoute(InferenceBodyLimitRoute):
     """A route whose every error, a request that fails validation included, is answered in Anthropic's envelope.
 
     Anthropic's SDKs, and the clients built on them, read no other error body.
@@ -205,9 +218,11 @@ def _dispatched_natively(kwargs: dict[str, Any]) -> bool:
     return _serves_messages_natively(model)
 
 
-def _user_fields(kwargs: dict[str, Any], identifier: str) -> dict[str, Any]:
-    implementation, _, _ = str(kwargs.get("model")).partition(":")
-    return messages_user_fields(implementation, identifier, native=_dispatched_natively(kwargs))
+def _user_fields(kwargs: dict[str, Any], identifier: str, overrides: Mapping[str, str] | None) -> dict[str, Any]:
+    implementation, _, model = str(kwargs.get("model")).partition(":")
+    return messages_user_fields(
+        implementation, identifier, native=_dispatched_natively(kwargs), model=model, overrides=overrides
+    )
 
 
 def _with_upstream_user(kwargs: dict[str, Any]) -> dict[str, Any]:
@@ -216,23 +231,24 @@ def _with_upstream_user(kwargs: dict[str, Any]) -> dict[str, Any]:
 
 
 def _split_client_betas(kwargs: dict[str, Any]) -> tuple[dict[str, Any], bool]:
-    """Take out the betas (and ``context_management``) no provider should see, and say whether MCP's was among them.
+    """Take out the betas (and the Messages fields) no provider should see, and say whether MCP's was among them.
 
-    Two never travel. The MCP client capability is the gateway's own, consumed
+    Four never travel. The MCP client capability is the gateway's own, consumed
     here. And every beta is dropped for a model served with no Messages API of
     its own, where any-llm refuses the request outright: a beta names an Anthropic
     feature that model was never going to serve, so forwarding it would make
     a request stop working purely because its model changed, which is the swap
-    `auto` exists to keep invisible. ``context_management`` goes with them, for
-    the same reason: it configures Anthropic's server-side context editing, and
-    Claude Code sends it on every request.
+    `auto` exists to keep invisible. ``context_management`` and ``safeguards`` go
+    with them, for the same reason: both ask Anthropic to do work on the server,
+    and Claude Code sends them on every request.
     """
     native = None
     provider_kwargs = kwargs
-    if kwargs.get("context_management") is not None:
+    dropped = [key for key in ("context_management", "safeguards") if kwargs.get(key) is not None]
+    if dropped:
         native = _dispatched_natively(kwargs)
         if not native:
-            provider_kwargs = {key: value for key, value in kwargs.items() if key != "context_management"}
+            provider_kwargs = {key: value for key, value in kwargs.items() if key not in dropped}
 
     betas = kwargs.get("betas")
     if not isinstance(betas, list) or not betas:
@@ -570,7 +586,13 @@ def _ensure_anthropic_error(exc: StarletteHTTPException) -> BodyHTTPException:
     """
     if isinstance(exc, BodyHTTPException):
         return exc
-    error_type = _ERROR_KIND_TO_ANTHROPIC_TYPE[ErrorKind.from_status(exc.status_code)]
+    # A walk that skipped every candidate as unpriced sends the pricing gate's 402, which declares its kind.
+    kind = (
+        ErrorKind.INVALID_REQUEST
+        if error_code_of(exc.headers) == PRICING_REQUIRED
+        else ErrorKind.from_status(exc.status_code)
+    )
+    error_type = _ERROR_KIND_TO_ANTHROPIC_TYPE[kind]
     detail = exc.detail
     if isinstance(detail, dict):
         details = {key: value for key, value in detail.items() if key != "message"}
@@ -779,6 +801,12 @@ class _MessagesAdapter:
                 mapping.status_code,
                 with_retry_hint(exc, mapping.status_code, failure.headers),
             )
+        # Anthropic's own answer to an overload, so its clients back off as they would from Anthropic.
+        # The status decides, so another 5xx whose body says overloaded keeps the generic answer.
+        if upstream_exception_shape(exc)[1] == 529:
+            return _anthropic_error(
+                _ERR_OVERLOADED, _STREAM_ERROR_MESSAGES[_ERR_OVERLOADED], 529, with_retry_hint(exc, 529, None)
+            )
         return _anthropic_error(
             _ERR_API,
             failure.unclassified_detail(_PROVIDER_ERROR),
@@ -894,10 +922,13 @@ class _MessagesAdapter:
         use_budget: ToolUseBudget | None = None,
         round_gate: RoundGate | None = None,
         container: ContainerLease | None = None,
+        rounds: LoopRounds | None = None,
         on_first_response: Callable[[], None] | None = None,
     ) -> AsyncIterator[MessageStreamEvent]:
         provider_kwargs, emit_native_mcp = _split_client_betas(_with_upstream_user(kwargs))
         extra: dict[str, Any] = {}
+        if rounds is not None:
+            extra["rounds"] = rounds
         if on_first_response is not None:
             extra["on_first_response"] = on_first_response
         if emit_native_mcp:
@@ -974,6 +1005,9 @@ async def create_message(
     web_search.
     """
     adapter = _adapter_for(config)
+    report_files = report_unavailable_files(
+        raw_request, lambda detail: adapter.error(400, detail, ErrorKind.INVALID_REQUEST)
+    )
     user_from_metadata = request.metadata.get("user_id") if request.metadata else None
     merged_betas = _merge_anthropic_betas(request.betas, raw_request)
     if merged_betas is not None:
@@ -1015,6 +1049,7 @@ async def create_message(
             hosted_credential=target.hosted_credential,
             upstream_user=target.upstream_user,
             country_gate=target.country_gate,
+            vision_spend=target.vision_spend,
             sandbox_requested=sandbox_requested(
                 request.tools,
                 config=config,
@@ -1034,7 +1069,7 @@ async def create_message(
         )
         container_inputs.extend(stats.container_inputs)
         sandbox_inputs.extend(stats.sandbox_inputs)
-        return len(str(request.messages)) + len(str(request.system or "")), stats.vision_usage()
+        return prompt_chars(request.messages) + len(str(request.system or "")), stats.vision_usage()
 
     declared = DeclaredTools(
         guardrails=request.guardrails,
@@ -1068,7 +1103,7 @@ async def create_message(
             log_writer=log_writer,
             model=request.model,
             user_id_from_request=str(user_from_metadata) if user_from_metadata else None,
-            estimate_prompt_chars=len(str(request.messages)) + len(str(request.system or "")),
+            estimate_prompt_chars=prompt_chars(request.messages) + len(str(request.system or "")),
             estimate_max_output_tokens=request.max_tokens,
             estimate_cache_write_ttl=_requested_cache_write_ttl(
                 request.cache_control,
@@ -1079,7 +1114,11 @@ async def create_message(
             master_key_user_required_detail=_MASTER_KEY_USER_REQUIRED,
             user_forbidden_detail=_USER_FORBIDDEN,
             streaming=bool(request.stream),
-            routing_signal=lambda: routing_signal(raw_request),
+            routing_signal=lambda: routing_signal(
+                raw_request,
+                prompt_cache_key=request.prompt_cache_key,
+                opening=opening_digest(request.system, request.messages),
+            ),
             normalize_messages=_normalize,
             declared=declared,
             code_execution_policies=tool_ports.code_execution_policy,
@@ -1089,6 +1128,12 @@ async def create_message(
             turn=read_turn("messages", request.messages),
             context=lambda: read_context("messages", request.messages, tools=request.tools, system=request.system),
             session_label=request.session_label,
+            billing=billing,
+            invocation=lambda: InvocationClassifier.classify(
+                request.model_dump(exclude_none=True),
+                operation=adapter.endpoint,
+                declares_tools=declared.declares_any(),
+            ),
         )
     except IdempotentReplay as replay:
         return replay.response()
@@ -1135,7 +1180,7 @@ async def create_message(
         fields.update(conversation_cache_key(raw_request.headers, session_label=request.session_label))
         scope_prompt_cache_key(fields, ctx)
         scope_prompt_cache_key(fields, ctx, field=CONVERSATION_CACHE_KEY_FIELD)
-        bind_upstream_user(fields, ctx.upstream_user)
+        bind_upstream_user(fields, ctx.upstream_user, overrides=config.model_end_user_fields)
         if fields.get("tools"):
             fields["tools"] = openai_to_anthropic_tools(fields["tools"])
         if tools.use_sandbox:
@@ -1176,7 +1221,7 @@ async def create_message(
     # ------------------------------------------------------------------
     if request.stream:
         resolved = await resolve_dispatch_provider(
-            ctx, config, request.model, adapter=adapter, model_provider=model_provider, billing=billing
+            ctx, config, ctx.selector, adapter=adapter, model_provider=model_provider, billing=billing
         )
         call_kwargs = adapter.for_instance(
             provider_attempt_kwargs(
@@ -1197,13 +1242,14 @@ async def create_message(
             base_request_fields=request_fields,
             prepare_kwargs=prepare_kwargs,
             response=response,
+            report_unavailable_files=report_files,
         )
 
     # ------------------------------------------------------------------
     # Non-streaming path
     # ------------------------------------------------------------------
     resolved = await resolve_dispatch_provider(
-        ctx, config, request.model, adapter=adapter, model_provider=model_provider, billing=billing
+        ctx, config, ctx.selector, adapter=adapter, model_provider=model_provider, billing=billing
     )
     call_kwargs = adapter.for_instance(
         provider_attempt_kwargs(
@@ -1235,8 +1281,11 @@ _CHARS_PER_TOKEN = 4
 
 
 def _estimate_input_tokens(request: CountTokensRequest) -> int:
-    """Approximate the prompt's input-token count from its serialized length."""
-    chars = len(str(request.messages))
+    """Approximate the prompt's input-token count from its serialized length.
+
+    Each inline image in a message counts at a fixed allowance rather than at its encoded length.
+    """
+    chars = prompt_chars(request.messages)
     if request.system:
         chars += len(str(request.system))
     if request.tools:

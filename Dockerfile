@@ -2,8 +2,8 @@
 #
 # Declared before the first stage so the `uv` stage below can take it: `COPY --from`
 # does not expand a variable in an image reference, so the image is pinned through a
-# named stage instead of inline. `tests/unit/test_uv_version_pin.py` holds this to the
-# range `pyproject.toml` declares, which is where the version is decided.
+# named stage instead of inline. `tests/unit/test_uv_version_pin.py` holds this equal to
+# the floor of `required-version` in `pyproject.toml`, which is where the version is decided.
 ARG UV_VERSION=0.13.7
 
 FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv
@@ -50,13 +50,12 @@ COPY cli ./cli
 COPY any-search ./any-search
 COPY any-fetch ./any-fetch
 COPY any-memory ./any-memory
-# The e2b extra lets `sandbox_provider: e2b` work from the published image; the
-# adapter imports it only when that provider is selected. The metrics extra keeps
+# The e2b and boxd extras let `sandbox_provider: e2b` or `boxd` work from the published image; the
+# adapter imports its SDK only when that provider is selected. The metrics extra keeps
 # a Prometheus scrape one config flag away rather than a reinstall, and the redis
-# extra a rate limit shared across replicas, and the geoip extra the provider
-# country gate's address lookup. Bytecode is compiled here, or every
+# extra a rate limit shared across replicas. Bytecode is compiled here, or every
 # fresh container spends its first seconds compiling each dependency it imports.
-RUN UV_COMPILE_BYTECODE=1 uv sync --frozen --no-dev --extra e2b --extra metrics --extra redis --extra geoip
+RUN UV_COMPILE_BYTECODE=1 uv sync --frozen --no-dev --extra e2b --extra boxd --extra metrics --extra redis
 
 FROM python:3.14-slim@sha256:0514bc76712d64f8bb48adcb95b1ab0d88c69fee95d62fe4c18ee948bee9b1e1 AS runtime
 

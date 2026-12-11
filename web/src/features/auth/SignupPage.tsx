@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { FiMail } from "react-icons/fi"
 import { Button } from "@/design-system/actions/Button"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
@@ -22,6 +22,7 @@ import {
   AuthOrRule,
   AuthProviderRows,
 } from "./AuthProviderButtons"
+import { approvalSignUpReason, useApprovalAppName } from "./appApproval"
 import {
   type OAuthProvider,
   oauthProviderLabel,
@@ -34,15 +35,20 @@ import {
   PublicAuthLink,
 } from "./PublicAuthLayout"
 import { rememberSignInAddress } from "./signInAddress"
-import { TermsAcceptanceField } from "./TermsAcceptanceField"
+import {
+  forgetReturnTo,
+  rememberReturnTo,
+  returnToFromRoute,
+} from "./signupReturn"
+import { TermsNotice } from "./TermsNotice"
 
 /**
- * `/signup`: register an address, or claim one an admin already added.
+ * `/signup`: register an address, or claim one an organization already invited.
  *
  * Which of the two is the deployment's own posture, published as `open_signup`
  * in the bootstrap (otari-ai#2100). Closed, the default, `POST /v1/auth/signup`
- * only ever completes an identity `organization_service` already added or
- * invited by address and creates nothing from nothing, so the copy says so:
+ * only ever completes an identity `organization_service` already invited and
+ * creates nothing from nothing, so the copy says so:
  * a page reading as "create an account" would leave somebody who is not on the
  * roster waiting for an email that is never sent. Open, an address nobody has
  * added is registered with an organization of its own, and the same page is a
@@ -63,16 +69,12 @@ import { TermsAcceptanceField } from "./TermsAcceptanceField"
  * written in the conditional the server's own message uses, and nothing here
  * branches on what came back.
  *
- * Its terms checkbox is here, conditionally, because the objection to it was
- * that a deployment publishing no terms has nothing to link to; `terms_url`
- * answers that, and the server has carried `terms_accepted` and its
- * `terms_accepted_at` column throughout. Where there is a document, accepting
- * it is required, which is what makes the recorded acceptance mean anything.
- * It gates the provider rows as well as the address form, because a provider
- * sign-up creates the account just as the form does, and the gateway refuses
- * one without the acceptance (`terms_not_accepted`). With providers on offer
- * it therefore sits above them, the one box for every way in on the card; with
- * none it stays in the form, above the button it gates.
+ * Where the deployment publishes terms, a notice under the ways in says that
+ * signing up accepts them, and every way in sends `terms_accepted`: the
+ * address form and the provider rows alike, since a provider sign-up creates
+ * the account just as the form does and the gateway refuses one without the
+ * acceptance (`terms_not_accepted`). It sits under the last way in on the card,
+ * the button when the form is open and the email row when it is folded.
  *
  * `?email=…` prefills the address for a link that names an invited one
  * (otari#835); the accept-invitation page sets a first password itself, so
@@ -96,6 +98,15 @@ export function SignupPage({ route }: { route: string }) {
   // An invitation a build mailed to `invitedEmail`: it proves the mailbox, so a
   // sign-up carrying it is verified at once and signs straight in.
   const invite = inviteFromRoute(route)
+  // The page this sign-up finishes on, carried from an approval link the
+  // sign-in screen was showing. Remembered for the verification link's own tab,
+  // and cleared when this page names none, so an abandoned sign-up cannot steer
+  // a later one.
+  const returnTo = returnToFromRoute(route)
+  const approvalAppName = useApprovalAppName(returnTo ?? "")
+  useEffect(() => {
+    rememberReturnTo(route)
+  }, [route])
   const { login } = useAuth()
   const [isFormOpen, setIsFormOpen] = useState(
     () => providers.length === 0 || invitedEmail !== null,
@@ -105,18 +116,13 @@ export function SignupPage({ route }: { route: string }) {
   const [didOpenForm, setDidOpenForm] = useState(false)
   const [email, setEmail] = useState(() => invitedEmail ?? "")
   const [password, setPassword] = useState("")
-  const [isTermsAccepted, setIsTermsAccepted] = useState(false)
   const [pendingProvider, setPendingProvider] = useState<string>()
   const [providerError, setProviderError] = useState<unknown>(null)
 
   const problem = newPasswordProblem(password, "")
-  const isComplete =
-    email.trim() !== "" &&
-    password !== "" &&
-    (terms_url === null || isTermsAccepted)
+  const isComplete = email.trim() !== "" && password !== ""
   const canSubmit = isComplete && problem === null
   const isBusy = signup.isPending || pendingProvider !== undefined
-  const awaitsTerms = terms_url !== null && !isTermsAccepted
 
   // A refusal describes a call that is no longer the one being made, so typing
   // clears it. Never while one is in flight: `reset()` returns the observer to
@@ -142,11 +148,9 @@ export function SignupPage({ route }: { route: string }) {
       {
         email: email.trim(),
         password,
-        // Present only where a document was actually shown. Omitted rather than
-        // sent as `false` on a deployment that published none, so the column
-        // records an acceptance of something rather than a decision about a
-        // checkbox nobody saw. The box below is required, so reaching here with
-        // terms published means it was ticked.
+        // Present only where the notice was shown. Omitted rather than sent as
+        // `false` on a deployment that published none, so the column records
+        // an acceptance of something.
         ...(terms_url !== null ? { terms_accepted: true } : {}),
         ...(invite !== null ? { invite } : {}),
       },
@@ -167,7 +171,12 @@ export function SignupPage({ route }: { route: string }) {
               (session) => session.isOk,
               () => false,
             )
-            navigateTo("/")
+            // An approval this sign-up was finishing is the page to land on,
+            // and the copy remembered for the mailed link has done its work.
+            if (returnTo !== null) {
+              forgetReturnTo()
+            }
+            navigateTo(returnTo ?? "/")
             if (signedIn) login()
             return
           }
@@ -201,7 +210,7 @@ export function SignupPage({ route }: { route: string }) {
    * the outcome once there is one.
    */
   const startProvider = async (provider: OAuthProvider) => {
-    if (isBusy || awaitsTerms) {
+    if (isBusy) {
       return
     }
     setProviderError(null)
@@ -213,20 +222,28 @@ export function SignupPage({ route }: { route: string }) {
     try {
       const started = await leaveForOAuthProvider(provider, {
         termsAccepted: terms_url !== null,
+        // The callback lands here once the provider has proved the address, so
+        // a sign-up that finishes on an approval does not need the person to
+        // find the terminal again.
+        returnRoute: returnTo ?? "/",
       })
-      if (!started.isOk) {
-        recordEvent(TELEMETRY_EVENTS.SIGNUP_FAILED, {
-          authentication_method: provider,
-          status: started.status,
-        })
-        setProviderError(
-          new Error(
-            started.message ??
-              `${oauthProviderLabel(provider)} sign-up is not available on this gateway.`,
-          ),
-        )
-        setPendingProvider(undefined)
+      if (started.isOk) {
+        // Leaving for the provider is this flow's own hand-off to the page:
+        // the callback navigates from what it was handed, not from storage.
+        forgetReturnTo()
+        return
       }
+      recordEvent(TELEMETRY_EVENTS.SIGNUP_FAILED, {
+        authentication_method: provider,
+        status: started.status,
+      })
+      setProviderError(
+        new Error(
+          started.message ??
+            `${oauthProviderLabel(provider)} sign-up is not available on this gateway.`,
+        ),
+      )
+      setPendingProvider(undefined)
     } catch (caught) {
       recordEvent(TELEMETRY_EVENTS.SIGNUP_FAILED, {
         authentication_method: provider,
@@ -237,13 +254,11 @@ export function SignupPage({ route }: { route: string }) {
     }
   }
 
-  // One checkbox holds the providers and the form alike.
   const terms =
     terms_url === null ? null : (
-      <TermsAcceptanceField
+      <TermsNotice
         termsUrl={terms_url}
-        isAccepted={isTermsAccepted}
-        onChange={setIsTermsAccepted}
+        action={open_signup ? "signing up" : "claiming your account"}
       />
     )
 
@@ -253,12 +268,14 @@ export function SignupPage({ route }: { route: string }) {
       title={open_signup ? "Create your account" : "Claim your account"}
       description={
         open_signup
-          ? "One account for every model."
-          : "Set a password for the address an admin invited or added. You will confirm the address by email before your first sign-in."
+          ? returnTo
+            ? approvalSignUpReason(approvalAppName)
+            : "One account for every model."
+          : "Set a password for the address your organization invited. You will confirm the address by email before your first sign-in."
       }
       footer={
         <div className="otari-auth-actions flex flex-wrap items-center justify-between gap-x-4">
-          <PublicAuthLink to="/">Sign in instead</PublicAuthLink>
+          <PublicAuthLink to={returnTo ?? "/"}>Sign in instead</PublicAuthLink>
           <AuthHelp offersRecovery />
         </div>
       }
@@ -277,7 +294,7 @@ export function SignupPage({ route }: { route: string }) {
               layout={isFormOpen ? "two-up" : "stacked"}
               verb="Sign up"
               pendingProvider={pendingProvider}
-              isDisabled={signup.isPending || awaitsTerms}
+              isDisabled={signup.isPending}
               onSelect={(provider) => void startProvider(provider)}
             />
             {providerError ? (
@@ -311,7 +328,7 @@ export function SignupPage({ route }: { route: string }) {
                   ? "The address your invitation was sent to, which is the one it can claim."
                   : open_signup
                     ? undefined
-                    : "The address an admin added or invited. Another address has nothing to claim."
+                    : "The address your organization invited. Another address has nothing to claim."
               }
             />
             {/* Directly under the field rather than in the footer: this is the
@@ -336,8 +353,6 @@ export function SignupPage({ route }: { route: string }) {
               errorMessage={problem ?? undefined}
             />
 
-            {terms}
-
             <ErrorBanner error={signup.error} />
 
             {/* Not `isPending`, and not `isDisabled`: both land on the product's
@@ -361,6 +376,7 @@ export function SignupPage({ route }: { route: string }) {
                   ? "Create account"
                   : "Claim account"}
             </Button>
+            {terms}
           </form>
         ) : (
           <AuthMethodRow
@@ -375,7 +391,7 @@ export function SignupPage({ route }: { route: string }) {
           </AuthMethodRow>
         )}
         {isFormOpen || terms === null ? null : (
-          <div className="pt-3">{terms}</div>
+          <div className="pt-4">{terms}</div>
         )}
       </div>
     </PublicAuthLayout>

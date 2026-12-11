@@ -2,7 +2,7 @@
 
 from gateway.services.inference._audio_length import audio_seconds
 from gateway.services.inference._batch_line_errors import BatchLineError
-from gateway.services.inference._batch_results import BatchResultsService
+from gateway.services.inference._batch_results import BatchResultsService, StoppedBatchCharge
 from gateway.services.inference._client_country import (
     CountryDatabaseError,
     client_country,
@@ -26,6 +26,7 @@ from gateway.services.inference._decisions import (
     resolve_decision_provider,
 )
 from gateway.services.inference._deployment_funding import (
+    DeferredChargeError,
     DeploymentCharge,
     WorkspaceFunding,
     actor_user_id_for,
@@ -48,6 +49,7 @@ from gateway.services.inference._idempotency import (
     StillInFlight,
     UnknownCaller,
 )
+from gateway.services.inference._invocation import InvocationClassifier
 from gateway.services.inference._lease import keep_claim_alive
 from gateway.services.inference._messages_responses_bridge import (
     CONVERSATION_CACHE_KEY_FIELD,
@@ -92,6 +94,7 @@ from gateway.services.inference._responses_bridge import (
 from gateway.services.inference._responses_input import strip_gateway_minted_items
 from gateway.services.inference._stream_cost import is_chat_stream_cost_carrier
 from gateway.services.inference._sweeper import run_idempotency_sweeper
+from gateway.services.inference._tinfoil_settlement import TinfoilSettlement
 from gateway.services.inference._unavailable_models import (
     ProviderRefusalListener,
     UnavailableModel,
@@ -138,6 +141,7 @@ from gateway.services.inference._videos import (
 __all__ = [
     "CONVERSATION_CACHE_KEY_FIELD",
     "CompletedVideoUsage",
+    "InvocationClassifier",
     "ESTIMATED_VIDEO_SECONDS",
     "WorkspaceFunding",
     "admit_deployment_paid",
@@ -167,7 +171,9 @@ __all__ = [
     "CountryDatabaseError",
     "DecisionProvider",
     "DecisionProviderError",
+    "DeferredChargeError",
     "DeploymentCharge",
+    "TinfoilSettlement",
     "IdempotentRequest",
     "InferenceService",
     "InvalidKey",
@@ -175,6 +181,7 @@ __all__ = [
     "ProviderErrorMapping",
     "Replay",
     "ReportedUsage",
+    "StoppedBatchCharge",
     "StillInFlight",
     "UnknownDecisionProviderError",
     "UnidentifiedEndUserError",

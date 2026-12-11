@@ -2,7 +2,7 @@
 
 from fastapi import status
 
-from gateway.core.error_codes import TERMS_NOT_ACCEPTED
+from gateway.core.error_codes import DISPOSABLE_EMAIL_ADDRESS, SIGNUP_VERIFICATION_REQUIRED, TERMS_NOT_ACCEPTED
 from gateway.exceptions import (
     TenancyConflictError,
     TenancyError,
@@ -10,6 +10,7 @@ from gateway.exceptions import (
     TenancyNotFoundError,
     TenancyValidationError,
 )
+from gateway.models.identity import ProviderSignInRefusal
 
 
 class DeploymentAdministrationUnavailableError(TenancyNotFoundError):
@@ -261,21 +262,6 @@ class OAuthNotConfiguredError(TenancyValidationError):
         )
 
     @classmethod
-    def address_carries_credentials(cls, provider: str) -> "OAuthNotConfiguredError":
-        """This deployment's own address embeds a user and password, which a redirect URI may not.
-
-        NOTE: The reason names the condition and never the address, so neither the response nor the
-        log repeats the credential it is refusing.
-        """
-        return cls(
-            provider,
-            reason=(
-                f"{provider} sign-in needs public_base_url to carry no user or password. "
-                "Remove the credentials from it, then restart."
-            ),
-        )
-
-    @classmethod
     def insecure_address(cls, provider: str) -> "OAuthNotConfiguredError":
         """This deployment's own address cannot build a redirect URI for ``provider``."""
         return cls(
@@ -392,7 +378,7 @@ class OAuthIdentityUnknownError(TenancyError):
     still on file.
 
     This is the base build's roster policy speaking, not a property of OAuth.
-    Otari's signup claims an identity an operator already added and never
+    Otari's signup claims an identity an organization still wants and never
     creates one from nothing (``user_service.create_user_for_signup``), and
     social sign-in does not get to be the exception that lets any holder of a
     Google account in. An overlay that provisions on first sight binds its own
@@ -408,11 +394,32 @@ class OAuthIdentityUnknownError(TenancyError):
         )
 
 
+class OAuthAccountSignsInAnotherWayError(TenancyError):
+    """The account holding the address does not sign in through the provider presenting it.
+
+    401, and named, for the reason ``OAuthEmailNotVerifiedError`` gives: the provider has confirmed
+    that the person at the browser holds the address, so the reason tells them about their own
+    account and nobody else's.
+
+    ``OAuthIdentityUnknownError`` cannot stand in for it. That message says the address is not
+    registered and asks an administrator to add it, and neither half is true here: the account
+    exists, and adding the address restores nothing.
+
+    The advice comes from ``refusal`` rather than being one sentence for every case, because the three
+    reasons have three remedies and only one of them needs a deployment operator.
+    """
+
+    status_code = status.HTTP_401_UNAUTHORIZED
+
+    def __init__(self, provider: str, refusal: ProviderSignInRefusal) -> None:
+        super().__init__(f"The account for that address does not sign in with {provider}. {refusal.advice}")
+
+
 class SsoIdentityNotAdmittedError(TenancyError):
     """No organization both proves the address's email domain and holds a connection to its issuer.
 
-    Distinct from ``OAuthIdentityUnknownError``, whose advice is to have an address added: nothing
-    here is waiting to be added to, because what admits an address is an organization's proof of its
+    Distinct from ``OAuthIdentityUnknownError``, whose advice is to be invited: nothing here is
+    waiting to be invited to, because what admits an address is an organization's proof of its
     domain. Naming neither the issuer nor the organization, because a refusal is answered to whoever
     presented the identity and would otherwise say which domains this deployment holds proofs for.
     """
@@ -664,6 +671,18 @@ class EmailAlreadyInUseError(TenancyConflictError):
         )
 
 
+class FirstPasswordNotAcceptedError(TenancyConflictError):
+    """A first password refused for an account that already signs in another way.
+
+    ``provider`` is the provider's label rather than the value the account names, because an
+    organization's own connection is keyed by an issuer that means nothing to whoever reads a
+    refusal.
+    """
+
+    def __init__(self, provider: str) -> None:
+        super().__init__(f"This account signs in with {provider}. A password cannot be added to it.")
+
+
 class PasswordLinkUnavailableError(TenancyConflictError):
     """An account cannot be given a usable password right now."""
 
@@ -718,6 +737,24 @@ class ResetTokenInvalidError(TenancyValidationError):
         super().__init__("This password reset link is invalid, expired, or already used")
 
 
+class DisposableEmailAddressError(TenancyValidationError):
+    """The deployment's signup policy identified the address as disposable."""
+
+    error_code = DISPOSABLE_EMAIL_ADDRESS
+
+    def __init__(self) -> None:
+        super().__init__("Try a different email address. This one appears to be temporary.")
+
+
+class SignupChallengeFailedError(TenancyForbiddenError):
+    """The deployment's signup challenge did not admit this signup."""
+
+    error_code = SIGNUP_VERIFICATION_REQUIRED
+
+    def __init__(self) -> None:
+        super().__init__("We could not verify this sign-up. Reload the page and try again.")
+
+
 class TermsNotAcceptedError(TenancyValidationError):
     """An account was about to become usable without accepting the terms this deployment publishes."""
 
@@ -765,10 +802,10 @@ class SsoSignInRequiredError(TenancyForbiddenError):
 
 
 class BlockedEmailError(TenancyValidationError):
-    """An address the deployment's operator has blocked, given to a surface that would add or invite it."""
+    """An address the deployment's operator has blocked, given to a surface that would admit it."""
 
     def __init__(self, email: str) -> None:
-        super().__init__(f"'{email}' is blocked on this deployment and cannot be added or invited")
+        super().__init__(f"'{email}' is blocked on this deployment")
 
 
 class InvalidBlockedEmailEntryError(TenancyValidationError):
@@ -796,6 +833,7 @@ __all__ = [
     "BlockedEmailEntryNotFoundError",
     "BlockedEmailError",
     "BootstrapHandoverRefusedError",
+    "FirstPasswordNotAcceptedError",
     "MasterKeyRotationRefusedError",
     "BootstrapOperatorProtectedError",
     "CurrentPasswordIncorrectError",
@@ -803,6 +841,7 @@ __all__ = [
     "DeploymentAdministrationUnavailableError",
     "DeploymentUserNotFoundError",
     "DeploymentUserSelfChangeError",
+    "DisposableEmailAddressError",
     "EmailAlreadyInUseError",
     "EmailChangeNotSupportedError",
     "EmailNotVerifiedError",
@@ -810,6 +849,7 @@ __all__ = [
     "InvalidCredentialsError",
     "InvalidEmailError",
     "OAuthAccountLinkedElsewhereError",
+    "OAuthAccountSignsInAnotherWayError",
     "OAuthEmailMissingError",
     "OAuthEmailNotVerifiedError",
     "OAuthExchangeError",
@@ -836,10 +876,16 @@ __all__ = [
     "PasswordLinkUnavailableError",
     "PasswordNotSetError",
     "PasswordPolicyError",
+    "PersonalAccessTokenBlockedError",
+    "PersonalAccessTokenLimitReachedError",
+    "PersonalAccessTokenNoOrganizationError",
+    "PersonalAccessTokenNotFoundError",
+    "PersonalAccessTokenSessionEndedError",
     "ResetTokenInvalidError",
     "InvalidBlockedEmailEntryError",
     "SignInAddressRequiredError",
     "SignInBlockedError",
+    "SignupChallengeFailedError",
     "SsoBreakGlassRequiredError",
     "SsoBreakGlassRouteRequiredError",
     "SsoNotAddressableError",
@@ -857,3 +903,43 @@ class OAuthAppGrantError(TenancyValidationError):
     def __init__(self, error: str, description: str) -> None:
         super().__init__(description)
         self.error, self.description = error, description
+
+
+class PersonalAccessTokenNotFoundError(TenancyNotFoundError):
+    def __init__(self, token_id: object):
+        super().__init__(f"Access token {token_id} not found")
+
+
+class PersonalAccessTokenLimitReachedError(TenancyValidationError):
+    """This identity already holds as many access tokens as it may, for the reason passkeys have a ceiling."""
+
+    def __init__(self, limit: int):
+        super().__init__(
+            f"You already have {limit} access tokens, which is the most one account may hold. Delete one first."
+        )
+
+
+class PersonalAccessTokenNoOrganizationError(TenancyValidationError):
+    """The account is acting in no organization, and a token reads exactly one."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "An access token reads one organization, and your account is not acting in one. "
+            "Sign in again to pick one, then create the token."
+        )
+
+
+class PersonalAccessTokenBlockedError(TenancyForbiddenError):
+    """The account's address is on the deployment's blocklist, so no token is made for it."""
+
+    def __init__(self) -> None:
+        super().__init__("Your email address is blocked, so no access token can be made for this account.")
+
+
+class PersonalAccessTokenSessionEndedError(TenancyError):
+    """The dashboard session that asked for the token, or its account, ended while it was being made."""
+
+    status_code = status.HTTP_401_UNAUTHORIZED
+
+    def __init__(self) -> None:
+        super().__init__("Your dashboard session has ended. Sign in again.")

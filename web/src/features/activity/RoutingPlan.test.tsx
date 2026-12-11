@@ -60,6 +60,18 @@ describe("RoutingPlan", () => {
     expect(within(rows[1]).getByText("served the request")).toBeInTheDocument()
   })
 
+  it("keeps a horizontal swipe past the table's edge inside it", async () => {
+    mockApi({ groupRows: [served, failed] })
+    renderPage(<RoutingPlan entry={failed} />)
+    await flushRouter()
+
+    await screen.findByText("Served by attempt 2 of 2: openai:gpt-4o")
+    // jsdom lays nothing out, so the class on the table's own container is the
+    // only reachable expression of "this table scrolls sideways and stops at its
+    // edge" rather than chaining a swipe into browser history.
+    expect(planTable().parentElement).toHaveClass("overscroll-x-contain")
+  })
+
   it("marks which attempt the open row is", async () => {
     mockApi({ groupRows: [served, failed] })
     renderPage(<RoutingPlan entry={failed} />)
@@ -127,5 +139,49 @@ describe("RoutingPlan", () => {
         "This row carries no request group, so its other attempts cannot be found.",
       ),
     ).toBeInTheDocument()
+  })
+
+  it("lists the candidates that never became attempts", async () => {
+    mockApi({ groupRows: [failed, served] })
+    renderPage(
+      <RoutingPlan
+        entry={entry({
+          ...failed,
+          routing_plan: {
+            dropped: [
+              {
+                selector: "openai:gpt-5",
+                reason: "not_allowed",
+                detail: "is not in allowed_models for this caller",
+              },
+            ],
+          },
+        })}
+      />,
+    )
+    await flushRouter()
+
+    expect(await screen.findByText("Left out")).toBeInTheDocument()
+    expect(screen.getByText("openai:gpt-5")).toBeInTheDocument()
+    expect(
+      screen.getByText(/is not in allowed_models for this caller/),
+    ).toBeInTheDocument()
+  })
+
+  it("says the router declined and why", async () => {
+    mockApi({ groupRows: [failed, served] })
+    renderPage(
+      <RoutingPlan
+        entry={entry({
+          ...failed,
+          routing_plan: { declined: "caller sent Otari-Router: off" },
+        })}
+      />,
+    )
+    await flushRouter()
+
+    expect(screen.getByText(/The router did not choose/)).toHaveTextContent(
+      "caller sent Otari-Router: off",
+    )
   })
 })

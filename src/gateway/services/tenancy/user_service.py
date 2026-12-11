@@ -31,10 +31,9 @@ Departures from the port, each for a reason that belongs to this edition:
   ``create_user_for_signup`` always inserts a new user into a brand-new
   organization; a deployment with no overlay is one tenant with several people in
   it (`organization_service`'s own docstring), so this edition's signup
-  completes an identity `organization_service.create_active_organization_member_for_user`
-  or ``invite_active_organization_member_for_user`` already added to an organization,
-  password-less. An address nobody has touched is refused rather than
-  onboarded from nothing.
+  completes an identity ``organization_service.invite_active_organization_member_for_user``
+  already recorded against an organization, password-less. An address nobody has
+  touched is refused rather than onboarded from nothing.
 - **Verification and reset tokens are opaque and hashed at rest, not JWTs.**
   ``gateway.core.tokens`` mirrors the shape
   ``organization_service`` already uses for an invitation token: a random
@@ -45,11 +44,12 @@ Departures from the port, each for a reason that belongs to this edition:
   until it expires; this port closes that gap rather than carrying it over.
 
 An identity with an address and no password is the normal state for someone an
-admin added to an organization (`organization_service`); ``create_user_for_signup``
-below is what gives it a way to sign in.
+organization invited (`organization_service`); ``create_user_for_signup`` below
+is what gives it a way to sign in.
 """
 
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from fastapi import BackgroundTasks
@@ -62,8 +62,10 @@ from gateway.core.tokens import generate_token, hash_token, is_shared_token
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.identity_exceptions import (
     CurrentPasswordIncorrectError,
+    DisposableEmailAddressError,
     EmailAlreadyInUseError,
     EmailNotVerifiedError,
+    FirstPasswordNotAcceptedError,
     InvalidCredentialsError,
     PasswordLinkUnavailableError,
     PasswordNotSetError,
@@ -77,6 +79,8 @@ from gateway.exceptions.identity_exceptions import (
 from gateway.models.identity import AddressAuthority
 from gateway.models.tenancy import CallerIdentityPublic, SignInMeans, User
 from gateway.ports.growth_signal_port import GrowthSignalPort
+from gateway.ports.signup_address_port import SignupAddressPort
+from gateway.ports.signup_invite_port import SignupInvitePort
 from gateway.repositories.identity import WebAuthnCredentialRepository
 from gateway.repositories.tenancy import UserRepository
 from gateway.services.dashboard_session_service import revoke_user_dashboard_sessions
@@ -94,6 +98,7 @@ from gateway.services.tenancy.password_policy import validate_new_password
 from gateway.services.tenancy.password_reset_email import render_account_exists_email, render_password_reset_email
 from gateway.services.tenancy.provisioning_service import load_bootstrap_identity, password_claims_deployment
 from gateway.services.tenancy.verification_email import render_verification_email
+from gateway.types.signup_origin import SignupOrigin
 
 # The unique index alembic creates on ``user.email`` (c4b6d8e0f2a3).
 _EMAIL_UNIQUE_INDEX = "ix_user_email"
@@ -102,10 +107,6 @@ _EMAIL_UNIQUE_INDEX = "ix_user_email"
 # that has no password of its own to burn the cost against (resend, request a
 # reset): the value is never checked against anything, only its length and the
 # fixed bcrypt cost matter, so a constant is as good as a real one.
-# What an invitation token may establish. The port is rebindable, so a wider answer would let
-# an overlay stamp a proof from a token rather than from a mailbox.
-_INVITATION_AUTHORITIES = frozenset({AddressAuthority.MAILBOX, AddressAuthority.ORGANIZATION})
-
 _TIMING_EQUALIZER = "otari:no-op-verification"  # pragma: allowlist secret
 
 
@@ -153,7 +154,19 @@ async def update_password(
     The port, unchanged in substance: no stored password is a refusal rather
     than an opening, a wrong current password is its own 400, and re-submitting
     the same password is refused rather than silently rehashed.
+
+    NOTE: The password the caller proves must be the one the account holds now, so the account is
+    locked and read again before the proof below. Proved against a copy read earlier, a password an
+    operator has since replaced still passes, and the write that follows lands after that
+    replacement and undoes it.
+
+    NOTE: The lock does not reach the write, so the hash proved here is handed to ``set_password``
+    and asked again there. ``set_password`` asks an organization's own sign-in enforcement first,
+    through a block that commits where no caller holds one, and a commit releases every row lock the
+    transaction holds, so a replacement can land between this proof and the write.
     """
+    await UserRepository(db).lock(identity.id)
+    await db.refresh(identity)
     if identity.hashed_password is None:
         raise PasswordNotSetError
     if not await verify_password_async(current_password, identity.hashed_password):
@@ -171,6 +184,7 @@ async def update_password(
         sso_enforcement=sso_enforcement,
         authority=AddressAuthority.SESSION,
         keep_session_token_hash=keep_session_token_hash,
+        proved_hash=identity.hashed_password,
     )
 
 
@@ -183,6 +197,7 @@ async def set_password(
     authority: AddressAuthority,
     email: str | None = None,
     keep_session_token_hash: str | None = None,
+    proved_hash: str | None = None,
 ) -> None:
     """Set a password without proof of the previous one, and commit.
 
@@ -190,6 +205,10 @@ async def set_password(
     in a header, a session on a deployment nobody has claimed, or an identity that
     holds no password yet. The route owns that gate
     (`gateway.api.routes.auth_password`); this function does not re-derive it.
+
+    A first password is refused for an account a provider signs in, which raises
+    ``FirstPasswordNotAcceptedError``. Replacing a password the account already
+    holds is not that case.
 
     NOTE: Holding no password is not evidence of deployment authority. An account
     provisioned by an organization's own connection holds none either, so callers
@@ -237,6 +256,28 @@ async def set_password(
         raise PasswordLinkUnavailableError(
             "Every organization this account belongs to requires sign-in through its own connection."
         )
+    # Hashed before the lock, because it is slow by design and the lock protects nothing it needs.
+    hashed_password = await hash_password_async(new_password)
+    # Taken after the check above, whose own block commits and would release it. Locked and re-read
+    # because the branch below decides from what the account holds: a read that lands before a
+    # concurrent provider sign-in commits, with the write after it, moves the date the address
+    # became usable.
+    users = UserRepository(db)
+    await users.lock(identity.id)
+    await db.refresh(identity)
+    # The caller proved a password against a row this lock did not cover, because the check above
+    # commits where no caller holds a block and a commit drops every row lock. So the proof is asked
+    # again here, where nothing commits between this read and the write below.
+    if proved_hash is not None and identity.hashed_password != proved_hash:
+        raise CurrentPasswordIncorrectError
+    # Taken before the branch that claims an address, so a refused call records nothing.
+    if identity.hashed_password is None and not await users.lock_for_a_first_password(identity.id):
+        await db.refresh(identity)
+        if identity.oauth_provider is not None:
+            raise FirstPasswordNotAcceptedError(provider_label(identity.oauth_provider))
+        # A password landed on the row between the read above and the hold, so this call is not a
+        # first password any more and the one now on the account has to be proved.
+        raise CurrentPasswordIncorrectError
     if email is not None:
         identity.email = await _claimable_email(db, identity, email)
         record_address(identity, now=datetime.now(UTC), authority=authority)
@@ -244,7 +285,7 @@ async def set_password(
         raise SignInAddressRequiredError
     elif identity.hashed_password is None:
         mark_address_usable(identity, now=datetime.now(UTC))
-    identity.hashed_password = await hash_password_async(new_password)
+    identity.hashed_password = hashed_password
     identity.email_verification_token_hash = None
     identity.email_verification_token_expires_at = None
     identity.password_reset_token_hash = None
@@ -277,9 +318,9 @@ async def update_full_name(db: AsyncSession, identity: User, *, full_name: str |
     """Set the name an identity goes by, or clear it, and commit.
 
     Whitespace is collapsed to single spaces and a value that holds nothing else
-    becomes NULL, which is the same state an identity starts in: a member
-    added by address has no name until somebody supplies one, and going back to
-    that has to be reachable from the surface that supplies it. Every reader
+    becomes NULL, which is the same state an identity starts in: an invited
+    member has no name until somebody supplies one, and going back to that has
+    to be reachable from the surface that supplies it. Every reader
     already falls back to the address, so clearing is a choice rather than a
     broken row.
     """
@@ -301,14 +342,7 @@ async def update_avatar_face(db: AsyncSession, identity: User, *, face: int | No
 
 async def describe_caller(db: AsyncSession, identity: User) -> CallerIdentityPublic:
     """The identity as it is published to itself, whether or not it belongs to an organization."""
-    return CallerIdentityPublic(
-        user_id=identity.id,
-        email=identity.email,
-        full_name=identity.full_name,
-        avatar_face=identity.avatar_face,
-        has_password=identity.hashed_password is not None,
-        claims_deployment=await password_claims_deployment(db, identity),
-    )
+    return CallerIdentityPublic.of(identity, claims_deployment=await password_claims_deployment(db, identity))
 
 
 def _normalized_full_name(full_name: str | None) -> str | None:
@@ -386,8 +420,24 @@ async def report_sign_in(growth: GrowthSignalPort, identity: User, *, background
     )
 
 
+@dataclass(frozen=True, slots=True)
+class SignupSubmission:
+    """The fields one signup submits."""
+
+    email: str
+    password: str
+    full_name: str | None = None
+    invite_token: str | None = None
+    terms_accepted: bool = False
+    origin: SignupOrigin = SignupOrigin()
+
+
+class _SignupRefused(Exception):
+    """A refusal raised inside the signup's block, so the block rolls back and writes nothing."""
+
+
 class _SignupRaceLostError(Exception):
-    """Another write claimed this address first, so the signup's block rolls back and answers as a no-op."""
+    """Another write claimed the address while this signup was hashing its password."""
 
 
 async def create_user_for_signup(
@@ -395,24 +445,23 @@ async def create_user_for_signup(
     config: GatewayConfig,
     *,
     background_tasks: BackgroundTasks,
-    email: str,
-    password: str,
-    uow: UnitOfWork,
-    organizations: OrganizationService,
     blocked_addresses: BlockedAddresses,
-    full_name: str | None = None,
-    terms_accepted: bool = False,
-    proof: AddressAuthority | None = None,
+    invites: SignupInvitePort,
+    signup_addresses: SignupAddressPort,
+    organizations: OrganizationService,
+    submission: SignupSubmission,
+    uow: UnitOfWork,
 ) -> User | None:
-    """Claim an identity ``organization_service`` already added to an organization, register a new
-    one where the deployment allows it, or do nothing.
+    """Claim an identity ``organization_service`` already recorded against an organization, create
+    the one an invitation allows, register a new one where the deployment allows it, or do nothing.
 
-    Which of the three depends on ``open_signup`` (otari-ai#2100). Off, the
+    An invitation that allows an account answers ahead of the other three, which depend on
+    ``open_signup`` (otari-ai#2100). Off, the
     default and the single-tenant posture, this only ever completes an identity
-    an admin already added or invited by address (password-less, per
-    ``organization_service``'s own docstrings) and creates nothing from nothing,
-    because on a deployment with one tenant anybody who can reach the dashboard
-    could otherwise join it. On, an address nobody has added is registered
+    an organization still wants, an active member or an invitee with a pending
+    invitation, and creates nothing from nothing, because on a deployment with
+    one tenant anybody who can reach the dashboard could otherwise join it. On,
+    an address no organization wants is registered
     instead, with an organization and workspace of its own
     (``OrganizationService.provision_signup_tenancy``), which is how a control
     plane serving many tenants takes its first member of each.
@@ -422,7 +471,8 @@ async def create_user_for_signup(
     An address that is already verified is mailed a notice that it has an account and how it signs in.
     An unknown address is registered where ``open_signup`` is on, and refused otherwise.
     An identity ``unverified_identity_is_claimable`` refuses is refused too.
-    So is an address the deployment's email blocklist matches, before its identity is looked up.
+    The sign-up address policy is checked before any identity or invitation lookup, including
+    for invited addresses. An address the deployment's email blocklist matches is refused too.
     A verified address is refused because a password set on it would sign in with no proof of the mailbox.
     A deactivated identity is refused so that no password or verification token waits on it for a reactivation.
     ``password`` is validated before the lookup, so a policy violation answers the same for every address.
@@ -437,13 +487,12 @@ async def create_user_for_signup(
     verification link: a signup that could never be verified would strand the
     caller in the unverified, hard-blocked state #650's sign-in gate enforces.
 
-    ``proof`` says the caller already proved the address (an invitation naming it,
-    through ``SignupInvitePort``): the identity is then verified as it is claimed, and
-    no verification email is sent, so the caller can sign in at once. A shared proof leaves
-    ``email_proven_at`` null, because an organization's word for an address is weaker than
-    the address answering and does not satisfy every rule a proved address does.
-    An authority an invitation cannot carry is ignored, and the signup proceeds as though
-    the caller named no invitation.
+    ``submission.invite_token`` is the invitation the caller named, and None where they named
+    none. Where ``invites`` allows an account for it, the address is recorded as proved by the
+    mailbox the link reached, no verification email is sent, and the caller can sign in at once.
+    That answer is read in the transaction that writes the account, so the two commit together.
+    An invitation registers an address this deployment would otherwise refuse. It decides nothing
+    about the organization the account lands in, which is settled as it is for any other signup.
 
     ``organizations`` must be built on ``uow``, with the listeners a
     registration's membership and workspace need.
@@ -452,17 +501,18 @@ async def create_user_for_signup(
     caller tell it from the early return by response time. The account is
     durable whether or not the message goes out.
     """
-    if proof not in _INVITATION_AUTHORITIES:
-        proof = None
     mailer = Mailer(config)
-    if proof is None:
-        mailer.require_ready()
+    # Asked before anything reads the address, so the refusal cannot differ by address.
+    mailer.require_can_deliver()
+    password = submission.password
     validate_new_password(password)
-    if config.terms_url is not None and not terms_accepted:
+    if config.terms_url is not None and not submission.terms_accepted:
         raise TermsNotAcceptedError
-    full_name = _normalized_full_name(full_name)
+    full_name = _normalized_full_name(submission.full_name)
 
-    address = validated_email(email)
+    address = validated_email(submission.email)
+    if not await signup_addresses.allows_address(address):
+        raise DisposableEmailAddressError
     if await blocked_addresses.blocked_among([address]):
         await verify_absent_password_async(password)
         return None
@@ -480,58 +530,66 @@ async def create_user_for_signup(
         return None
     try:
         async with uow:
-            if identity is not None:
-                # An identity no organization still wants gets what a new address gets, and a lost race rolls it back.
+            invited = submission.invite_token is not None and await invites.allows_an_account(
+                submission.invite_token, claimed_address=address
+            )
+            if identity is None:
+                if not invited and not config.open_signup:
+                    raise _SignupRefused
+                # An invited address is not a stranger, so an invitation registers it where this
+                # deployment refuses an open signup.
+                registration = await organizations.provision_signup_tenancy(email=address, full_name=full_name)
+                if not registration.created:
+                    raise _SignupRefused
+                account = registration.identity
+            else:
+                # An identity no organization still wants is treated as a new address would be.
                 await organizations.provision_tenancy_for_claim(
                     identity, open_signup=config.open_signup, full_name=full_name
                 )
-            if identity is None:
-                if not config.open_signup:
-                    # The same bcrypt cost as the branch above, for the same reason: an
-                    # address this deployment will not register has to answer in about
-                    # the time one it would register takes.
-                    await verify_absent_password_async(password)
-                    return None
-                # The registration, the password and the verification token below are committed together.
-                registration = await organizations.provision_signup_tenancy(email=address, full_name=full_name)
-                if not registration.created:
-                    # This answers like every other enumeration-safe refusal.
-                    await verify_absent_password_async(password)
-                    raise _SignupRaceLostError
-                identity = registration.identity
-            else:
+                # The lock comes before the rule below, so nothing can drop the identity between
+                # that answer and the write depending on it.
                 await organizations.lock_identity(identity.id)
-                if not await unverified_identity_is_claimable(organizations, identity, open_signup=config.open_signup):
-                    # Checked in the block that writes the claim, so nothing can drop the identity in between.
-                    await verify_absent_password_async(password)
-                    return None
+                if not invited and not await unverified_identity_is_claimable(
+                    organizations, identity, open_signup=config.open_signup
+                ):
+                    raise _SignupRefused
+                account = identity
 
             token = generate_token()
-            values: dict[str, str | datetime | None] = {"full_name": identity.full_name or full_name}
-            if proof is not None:
-                values.update(address_values(proof, now=datetime.now(UTC)))
+            values: dict[str, str | datetime | None] = {"full_name": account.full_name or full_name}
+            if invited:
+                # The address is recorded as proved by its own mailbox. Only the port's obligation
+                # to answer for a delivered link makes that truthful.
+                values.update(address_values(AddressAuthority.MAILBOX, now=datetime.now(UTC)))
             else:
                 values["email_verification_token_hash"] = hash_token(token)
                 values["email_verification_token_expires_at"] = datetime.now(UTC) + timedelta(
                     hours=config.email_verification_expiry_hours
                 )
-            if terms_accepted:
+            if submission.terms_accepted:
                 values["terms_accepted_at"] = datetime.now(UTC)
+            values["signup_ip"] = submission.origin.stored_ip
+            values["signup_country"] = submission.origin.country
             # NOTE: A provider sign-in or another first password can commit after the check above.
             # The condition in this write decides.
             claimed = await UserRepository(db).claim_first_password(
-                identity.id,
+                account.id,
                 hashed_password=await hash_password_async(password),
                 require_unverified=True,
                 values=values,
             )
             if not claimed:
                 raise _SignupRaceLostError
+    except _SignupRefused:
+        # Every refusal here hashes a password it will not store, so it takes about as long as a claim.
+        await verify_absent_password_async(password)
+        return None
     except _SignupRaceLostError:
         return None
-    await db.refresh(identity)
-    if proof is not None:
-        return identity
+    await db.refresh(account)
+    if invited:
+        return account
 
     background_tasks.add_task(
         mailer.send,
@@ -542,7 +600,7 @@ async def create_user_for_signup(
             asset_root=mailer.asset_root,
         ),
     )
-    return identity
+    return account
 
 
 async def verify_email(
@@ -657,7 +715,7 @@ async def resend_verification_email(
     reason: awaiting it would reopen that gap.
     """
     mailer = Mailer(config)
-    mailer.require_ready()
+    mailer.require_can_deliver()
 
     address = validated_email(email)
     identity = (
@@ -710,17 +768,17 @@ async def request_password_reset(
     a password predates ever verifying it, so gating this on
     ``email_verified_at`` would strand exactly the caller it exists to help.
 
-    Works on an identity an admin added or invited and nobody has claimed (no
+    Works on an identity an organization still wants and nobody has claimed (no
     password, unverified), since the link proves the mailbox and "forgot my
     password" is what that person tries. Completing it verifies the address.
     An unverified identity is held to ``unverified_identity_is_claimable``. A verified
-    identity with no password signs in with a provider and adds a password from
-    its account, so it gets no link; it is mailed a notice saying how it signs in instead.
+    identity with no password signs in with a provider, which is the one way in it
+    has, so it gets no link; it is mailed a notice saying how it signs in instead.
     An identity some organization's own SSO enforcement refuses gets the same silent
     no-op, rather than a refusal that would confirm which address that is.
     """
     mailer = Mailer(config)
-    mailer.require_ready()
+    mailer.require_can_deliver()
 
     address = validated_email(email)
     identity = (
@@ -766,6 +824,7 @@ async def reset_password(
     token: str,
     new_password: str,
     terms_accepted: bool = False,
+    origin: SignupOrigin | None = None,
 ) -> User | None:
     """Complete a password reset. Single-use, the same way ``verify_email`` is.
 
@@ -785,7 +844,8 @@ async def reset_password(
 
     Where the deployment publishes terms and the identity has accepted none,
     ``terms_accepted`` is required, because the reset may be what makes the
-    account usable at all.
+    account usable at all. A reset that records that acceptance also records
+    ``origin`` on an account that holds none.
 
     The mailbox proof replaces an unproved address, so the
     passkeys registered before it go as well as the sessions
@@ -836,6 +896,9 @@ async def reset_password(
     now = datetime.now(UTC)
     if needs_terms:
         identity.terms_accepted_at = now
+        if origin is not None and identity.signup_ip is None and identity.signup_country is None:
+            identity.signup_ip = origin.stored_ip
+            identity.signup_country = origin.country
 
     first_claim = identity.sign_in_means is SignInMeans.NONE
     if identity.email_proven_at is None:
@@ -889,7 +952,7 @@ async def _locked_reset_identity(
     if identity is None:
         raise ResetTokenInvalidError
     await users.lock(identity.id)
-    identity = await users.get_by_reset_token_hash(hash_token(token))
+    identity = await users.get_by_reset_token_hash(hash_token(token), populate_existing=True)
     if (
         identity is None
         or not identity.is_active
@@ -989,6 +1052,7 @@ async def _claimable_email(db: AsyncSession, identity: User, email: str) -> str:
 
 
 __all__ = [
+    "SignupSubmission",
     "authenticate",
     "create_user_for_signup",
     "describe_caller",

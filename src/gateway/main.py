@@ -3,7 +3,7 @@ import functools
 import importlib.util
 import logging
 from collections.abc import AsyncGenerator, Coroutine
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable
 
@@ -44,7 +44,8 @@ from gateway.api.deps import (
     set_config,
 )
 from gateway.api.error_body import BodyHTTPException
-from gateway.api.main import register_routers
+from gateway.api.main import register_routers, run_job_settlement_sweeper
+from gateway.api.mcp_server import McpEndpoint, mount_mcp_server
 from gateway.api.request_id import with_request_id
 from gateway.api.trace_capture import TraceCaptureMiddleware
 from gateway.container import Container, build_container
@@ -56,7 +57,9 @@ from gateway.core.config import (
     COST_USD_HEADER,
     DEPLOYMENT_PAID_HEADER,
     PRICING_SOURCE_HEADER,
+    REPORT_UNAVAILABLE_FILES_HEADER,
     TAGS_HEADER,
+    UNAVAILABLE_FILES_HEADER,
     USAGE_UNIT_HEADER,
     USAGE_UNITS_HEADER,
     X_API_KEY_HEADER,
@@ -163,6 +166,7 @@ from gateway.services.pricing_service import (
     configure_default_pricing,
     configure_provider_types,
     configure_region_parents,
+    default_pricing_enabled,
 )
 from gateway.services.provider_kwargs import (
     configure_hosted_names,
@@ -220,6 +224,7 @@ from gateway.services.tools import (
     SANDBOX_KEY_ENV,
     AttachedMcpServerIndex,
     LegacySearchValues,
+    McpToolListings,
     build_web_provider_client,
     load_sandbox_credentials_at_startup,
     register_builtin_fetcher,
@@ -298,6 +303,7 @@ _UNAUTHENTICATED_OPERATIONS = frozenset(
         ("get", f"{API_ROOT}/oauth/apps/clients"),
         ("post", f"{API_ROOT}/oauth/apps/token"),
         ("post", f"{API_ROOT}/oauth/apps/revoke"),
+        ("post", f"{API_ROOT}/oauth/apps/register"),
     }
 )
 # Headers the official OpenAI and Anthropic JS SDKs add to every request, so a
@@ -448,6 +454,11 @@ def _start_idempotency_sweeper(config: GatewayConfig, _container: Container) -> 
     )
 
 
+def _start_job_settlement_sweeper(config: GatewayConfig, container: Container) -> Coroutine[Any, Any, None]:
+    """Return the sweep that bills the video jobs and batches nobody reads back, which always runs."""
+    return run_job_settlement_sweeper(config.job_settlement_sweep_interval_sec, config, container)
+
+
 def _records_traces(enabled_features: tuple[CoreFeature, ...]) -> bool:
     """Whether this deployment records agent traces: where the traces feature is on."""
     return any(feature.name == "traces" for feature in enabled_features)
@@ -553,6 +564,24 @@ async def _move_deployment_providers(config: GatewayConfig) -> None:
                 row.outcome,
                 row.detail or (row.notes[-1] if row.notes else "review the move on the Hosted providers page."),
             )
+
+
+async def _serve_models_defaults_price(config: GatewayConfig) -> None:
+    """Serve the hosted models held off for want of a rate, now that default pricing gives them one.
+
+    For default pricing switched on in config.yml or the environment after a
+    provider was added, which no settings change announces.
+    """
+    if not default_pricing_enabled():
+        return
+    try:
+        async with create_unit_of_work() as uow:
+            served = await build_hosted_provider_service(uow, config=config).serve_models_defaults_price()
+    except Exception as exc:
+        logger.error("Could not serve the hosted models default pricing prices: %s", describe_database_error(exc))
+        return
+    for provider, models in served.items():
+        logger.info("Serving %d model(s) of %s at default rates", len(models), provider)
 
 
 async def _import_configured_providers(config: GatewayConfig) -> None:
@@ -718,6 +747,8 @@ _LIFESPAN_WORKERS: tuple[_LifespanWorker, ...] = (
     _LifespanWorker("sandbox container sweep", _start_container_sweeper),
     # Stored responses hold generated content, so they go once their retention passes.
     _LifespanWorker("idempotency sweep", _start_idempotency_sweeper),
+    # A provider bills a video or a batch whether or not anyone reads it back, so this bills the ones nobody does.
+    _LifespanWorker("job settlement sweep", _start_job_settlement_sweeper),
     _LifespanWorker(
         "invitation email",
         lambda config, _container: InvitationDelivery.poll(lambda uow: build_invitation_delivery(uow, config)),
@@ -794,6 +825,7 @@ _CORS_ALLOW_HEADERS = (
     X_API_KEY_HEADER,
     TAGS_HEADER,
     CONVERSATION_HEADER,
+    REPORT_UNAVAILABLE_FILES_HEADER,
     "Otari-Region",
     *_SDK_CORS_HEADERS,
 )
@@ -805,6 +837,7 @@ _CORS_EXPOSE_HEADERS = (
     DEPLOYMENT_PAID_HEADER,
     ERROR_CODE_HEADER,
     PRICING_SOURCE_HEADER,
+    UNAVAILABLE_FILES_HEADER,
     USAGE_UNIT_HEADER,
     USAGE_UNITS_HEADER,
     # The scope a refused key lacks, which a browser client cannot read unexposed.
@@ -829,6 +862,7 @@ _INFERENCE_CORS_PATHS = frozenset(
         f"{API_ROOT}/tools",
         f"{API_ROOT}/oauth/apps/token",
         f"{API_ROOT}/oauth/apps/revoke",
+        f"{API_ROOT}/oauth/apps/register",
     }
 )
 _INFERENCE_CORS_PREFIXES = (
@@ -862,10 +896,7 @@ class ScopedCORSMiddleware:
                 allow_credentials="*" not in allow_origins,
                 # An overlay mounts its own routes behind this same app, so this
                 # list has to cover every method those routes use too, not just
-                # the gateway's. A workspace's web-search config is PUT, and was rejected with
-                # "Disallowed CORS method" everywhere this middleware was enabled
-                # (mozilla-ai/infrastructure -- reported from both EU stacks,
-                # which are the only ones that set cors_allow_origins at all).
+                # the gateway's. A workspace's web-search config is PUT.
                 allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
                 allow_headers=_CORS_ALLOW_HEADERS,
                 expose_headers=_CORS_EXPOSE_HEADERS,
@@ -975,6 +1006,8 @@ def _validate_metrics_support(config: GatewayConfig) -> None:
     exporter rather than a missing install, so say which it is here instead.
     """
     if not config.enable_metrics:
+        if config.metrics_require_api_key:
+            logger.warning("metrics_require_api_key is set but enable_metrics is not, so /metrics is not served")
         return
 
     from gateway.metrics import PROMETHEUS_AVAILABLE
@@ -1375,7 +1408,9 @@ def _create_lifespan() -> Callable[[FastAPI], Any]:
         # client here so the first request to need one does not wait for a
         # vendor handshake.
         await RoutingService.warn_about_public_endpoints_declared_private(config)
-        await load_guardrail_runner_at_startup()
+        await load_guardrail_runner_at_startup(
+            own_credentials_required=config.organization_guardrails_need_own_credentials
+        )
         await load_provider_endpoints_at_startup()
         await load_served_models_at_startup()
         await load_workspace_hosted_access_at_startup()
@@ -1385,6 +1420,7 @@ def _create_lifespan() -> Callable[[FastAPI], Any]:
             await load_sandbox_credentials_at_startup(config.effective_sandbox_provider())
         await _move_deployment_providers(config)
         await _import_configured_providers(config)
+        await _serve_models_defaults_price(config)
         await load_hosted_names_at_startup(config)
         await load_agent_recommenders_at_startup()
         # On a Unit of Work of its own, after the session above has closed.
@@ -1418,11 +1454,17 @@ def _create_lifespan() -> Callable[[FastAPI], Any]:
         trace_writer: TraceWriter | None = None
         trace_writer_started = False
         content_check: asyncio.Task[None] | None = None
+        mcp_serving = AsyncExitStack()
         try:
+            mcp_endpoint: McpEndpoint | None = getattr(app.state, "mcp_endpoint", None)
+            if mcp_endpoint is not None:
+                await mcp_serving.enter_async_context(mcp_endpoint.serving())
             # First inside the try, after every step that can refuse to start, so a
             # refused start never leaves one open. One per app: web tools, the search
             # endpoint and the connection tests call their providers through it.
             app.state.web_provider_client = build_web_provider_client()
+            # Per lifespan, so a restarted app never serves a listing its last run kept.
+            app.state.mcp_tool_listings = McpToolListings()
             # In the background, so a slow key source never holds the boot.
             if config.trace_capture_enabled and config.trace_content_enabled:
                 content_check = asyncio.create_task(_check_trace_content(app.state.trace_content))
@@ -1450,6 +1492,7 @@ def _create_lifespan() -> Callable[[FastAPI], Any]:
             )
             yield
         finally:
+            await mcp_serving.aclose()
             await _stop_refreshers([(task, f"{worker.name} refresher") for task, worker in workers] + feature_workers)
             for _task, worker in workers:
                 _reset_worker_cache(worker)
@@ -1710,6 +1753,11 @@ def create_app(config: GatewayConfig) -> FastAPI:
             status_code=status.HTTP_303_SEE_OTHER,
         )
 
+    # At the root rather than under the API, where an MCP client's configuration expects a short URL.
+    app.state.mcp_endpoint = None
+    if config.mcp_server_enabled:
+        app.state.mcp_endpoint = mount_mcp_server(app, config)
+
     @app.get("/welcome", response_class=HTMLResponse, include_in_schema=False)
     async def root_tutorial() -> str:
         return ROOT_TUTORIAL_HTML
@@ -1860,10 +1908,5 @@ def create_app(config: GatewayConfig) -> FastAPI:
     app.add_exception_handler(StarletteHTTPException, _http_exception_handler)
     app.add_exception_handler(TenancyError, _tenancy_error_handler)
     app.add_exception_handler(RequestValidationError, _validation_error_handler)
-
-    if config.enable_metrics:
-        from gateway.metrics import metrics_endpoint
-
-        app.add_route("/metrics", metrics_endpoint, methods=["GET"])
 
     return app

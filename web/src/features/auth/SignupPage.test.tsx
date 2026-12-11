@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { AuthProvider } from "@/features/auth/AuthContext"
 import { SignupPage } from "@/features/auth/SignupPage"
 import { readSignInAddress } from "@/features/auth/signInAddress"
+import { readReturnTo } from "@/features/auth/signupReturn"
 import { ApiError, apiFetch } from "@/shared/api/client"
 import { currentRoute } from "@/shared/helpers/appLocation"
 import { DeploymentProvider } from "@/shared/hooks/useDeployment"
@@ -194,9 +195,10 @@ describe("SignupPage", () => {
     })
   })
 
-  it("offers no terms checkbox on a deployment that published none", () => {
+  it("shows no terms notice on a deployment that published none", () => {
     renderPage()
 
+    expect(screen.queryByText(/you agree to the/)).toBeNull()
     expect(screen.queryByRole("checkbox")).toBeNull()
   })
 
@@ -204,26 +206,23 @@ describe("SignupPage", () => {
     renderPage("/signup", { termsUrl: "https://otari.example.com/terms" })
 
     expect(
-      screen.getByRole("checkbox", { name: "I accept the Terms of Service" }),
+      screen.getByText(/By claiming your account, you agree to the/),
     ).toBeInTheDocument()
     expect(screen.queryByRole("link", { name: "Privacy Policy" })).toBeNull()
   })
 
-  it("requires the published terms, and records the acceptance", async () => {
+  it("records the acceptance with the press", async () => {
     vi.mocked(apiFetch).mockResolvedValue({ message: "…" } as never)
     const user = userEvent.setup()
     renderPage("/signup", { termsUrl: "https://otari.example.com/terms" })
 
-    await user.type(screen.getByLabelText("Email"), "ada@example.com")
-    await user.type(screen.getByLabelText("Password"), "correct-horse")
-    const submit = screen.getByRole("button", { name: "Claim account" })
-    expect(submit).toBeDisabled()
-
+    expect(screen.queryByRole("checkbox")).toBeNull()
     expect(
       screen.getByRole("link", { name: "Terms of Service" }),
     ).toHaveAttribute("href", "https://otari.example.com/terms")
-    await user.click(screen.getByRole("checkbox"))
-    await user.click(submit)
+    await user.type(screen.getByLabelText("Email"), "ada@example.com")
+    await user.type(screen.getByLabelText("Password"), "correct-horse")
+    await user.click(screen.getByRole("button", { name: "Claim account" }))
 
     const [, init] = vi.mocked(apiFetch).mock.calls[0] ?? []
     expect(JSON.parse(String(init?.body))).toEqual({
@@ -233,44 +232,21 @@ describe("SignupPage", () => {
     })
   })
 
-  it("links the privacy policy beside the terms where both are published", async () => {
-    const opened = vi.spyOn(window, "open").mockReturnValue(null)
-    const user = userEvent.setup()
+  it("links the privacy policy to read where both are published", () => {
     renderPage("/signup", {
       termsUrl: "https://otari.example.com/terms",
       privacyUrl: "https://otari.example.com/privacy",
     })
 
-    const checkbox = screen.getByRole("checkbox", {
-      name: "I accept the Terms of Service and the Privacy Policy",
-    })
     expect(
       screen.getByRole("link", { name: "Terms of Service" }),
     ).toHaveAttribute("href", "https://otari.example.com/terms")
     const privacy = screen.getByRole("link", { name: "Privacy Policy" })
     expect(privacy).toHaveAttribute("href", "https://otari.example.com/privacy")
     expect(privacy).toHaveAttribute("target", "_blank")
-
-    await user.click(privacy)
-    expect(checkbox).not.toBeChecked()
-    opened.mockRestore()
-  })
-
-  it("opens the terms without ticking the box that links to them", async () => {
-    // The link sits inside the checkbox's label, which react-aria makes
-    // pressable: without the guard on the anchor, reading the terms accepted
-    // them (otari-ai#2146).
-    const opened = vi.spyOn(window, "open").mockReturnValue(null)
-    const user = userEvent.setup()
-    renderPage("/signup", { termsUrl: "https://otari.example.com/terms" })
-
-    await user.click(screen.getByRole("link", { name: "Terms of Service" }))
-
-    expect(screen.getByRole("checkbox")).not.toBeChecked()
-    // The half of the sentence that stayed in the label still toggles it.
-    await user.click(screen.getByText("I accept the"))
-    expect(screen.getByRole("checkbox")).toBeChecked()
-    opened.mockRestore()
+    expect(
+      screen.getByText(/See how we handle your data in the/),
+    ).toBeInTheDocument()
   })
 
   it("shows a password problem in the field's own message line", async () => {
@@ -575,49 +551,40 @@ describe("OAuth first", () => {
     )
   })
 
-  it("holds the providers behind the published terms, as it holds the form", async () => {
-    // A provider sign-up creates the account just as the form does, so it
-    // needs the same acceptance (the gateway refuses one without it).
-    const fetchMock = vi.spyOn(globalThis, "fetch")
+  it("puts the notice under the last way in, providers enabled", async () => {
+    // A provider sign-up creates the account just as the form does, so the
+    // notice covers the providers too.
     const user = userEvent.setup()
     renderPage("/signup", {
       ...open,
       termsUrl: "https://otari.example.com/terms",
     })
 
-    const google = screen.getByRole("button", { name: "Sign up with Google" })
-    expect(google).toBeDisabled()
+    expect(
+      screen.getByRole("button", { name: "Sign up with Google" }),
+    ).toBeEnabled()
     expect(
       screen.getByRole("button", { name: "Sign up with GitHub" }),
-    ).toBeDisabled()
-    expect(
-      screen.getByRole("link", { name: "Terms of Service" }),
-    ).toHaveAttribute("href", "https://otari.example.com/terms")
-    await user.click(google)
-    expect(fetchMock).not.toHaveBeenCalled()
+    ).toBeEnabled()
 
     const follows = (earlier: Element, later: Element) =>
       Boolean(
         earlier.compareDocumentPosition(later) &
           Node.DOCUMENT_POSITION_FOLLOWING,
       )
-    const checkbox = () => screen.getByRole("checkbox")
+    const notice = () => screen.getByText(/By signing up, you agree to the/)
     expect(
       follows(
         screen.getByRole("button", { name: "Sign up with email" }),
-        checkbox(),
+        notice(),
       ),
     ).toBe(true)
 
-    // One box for the card: opening the form shows no second one.
+    // One notice for the card: opening the form moves it under the button.
     await user.click(screen.getByRole("button", { name: "Sign up with email" }))
-    expect(screen.getAllByRole("checkbox")).toHaveLength(1)
-    expect(follows(screen.getByLabelText("Password"), checkbox())).toBe(true)
+    expect(screen.getAllByText(/you agree to the/)).toHaveLength(1)
     expect(
-      follows(
-        checkbox(),
-        screen.getByRole("button", { name: "Create account" }),
-      ),
+      follows(screen.getByRole("button", { name: "Create account" }), notice()),
     ).toBe(true)
   })
 
@@ -635,9 +602,6 @@ describe("OAuth first", () => {
       termsUrl: "https://otari.example.com/terms",
     })
 
-    await user.click(
-      screen.getByRole("checkbox", { name: "I accept the Terms of Service" }),
-    )
     await user.click(
       screen.getByRole("button", { name: "Sign up with Google" }),
     )
@@ -717,5 +681,81 @@ describe("the password reveal", () => {
 
     await user.click(screen.getByRole("button", { name: "Hide password" }))
     expect(field).toHaveAttribute("type", "password")
+  })
+})
+
+describe("SignupPage, reached from an app approval", () => {
+  const APPROVAL =
+    "/oauth/authorize?client_id=otari-cli&redirect_uri=http%3A%2F%2F127.0.0.1%2Fcallback&response_type=code&state=abc123"
+  const signUpFor = (returnTo: string) =>
+    `/signup?returnTo=${encodeURIComponent(returnTo)}`
+
+  // The page asks the public app endpoint for the name the consent screen will
+  // show, and posts the form to a different one, so the stand-in answers by
+  // path rather than one response for everything.
+  function answerNetwork(signupResponse: unknown = { message: "…" }) {
+    vi.mocked(apiFetch).mockImplementation(async (path) => {
+      if (String(path).startsWith("/oauth/apps/clients")) {
+        return { name: "Otari CLI" } as never
+      }
+      return signupResponse as never
+    })
+  }
+
+  beforeEach(() => {
+    window.localStorage.clear()
+  })
+
+  it("says which app the account is for", async () => {
+    answerNetwork()
+    renderPage(signUpFor(APPROVAL), { openSignup: true })
+
+    expect(
+      await screen.findByText("Create an account to approve Otari CLI."),
+    ).toBeInTheDocument()
+  })
+
+  it("keeps the approval for the tab the mailed link opens", () => {
+    answerNetwork()
+    renderPage(signUpFor(APPROVAL), { openSignup: true })
+
+    expect(readReturnTo()).toBe(APPROVAL)
+  })
+
+  it("sends 'Sign in instead' back to the approval", () => {
+    answerNetwork()
+    renderPage(signUpFor(APPROVAL), { openSignup: true })
+
+    expect(
+      screen.getByRole("link", { name: "Sign in instead" }),
+    ).toHaveAttribute("href", APPROVAL)
+  })
+
+  it("lands an invited address on the approval, and forgets the copy kept for the mail", async () => {
+    answerNetwork({ message: "…", verified: true })
+    const session = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response("{}", { status: 200 }))
+    const user = userEvent.setup()
+    renderPage(`${signUpFor(APPROVAL)}&email=ada%40example.com&invite=tok`)
+
+    await user.type(screen.getByLabelText("Password"), "correct-horse")
+    await user.click(screen.getByRole("button", { name: "Claim account" }))
+
+    await vi.waitFor(() => {
+      expect(currentRoute()).toBe(APPROVAL)
+    })
+    expect(readReturnTo()).toBe("")
+    session.mockRestore()
+  })
+
+  it("leaves the home page alone when the sign-up names nothing", () => {
+    answerNetwork()
+    renderPage("/signup", { openSignup: true })
+
+    expect(
+      screen.getByRole("link", { name: "Sign in instead" }),
+    ).toHaveAttribute("href", "/")
+    expect(readReturnTo()).toBe("")
   })
 })

@@ -124,17 +124,18 @@ Exit codes:
 """
 
 import ast
+import functools
 import re
 import sys
 from collections.abc import Callable, Container, Iterable, Iterator
 from pathlib import Path
-from typing import TypedDict
+from typing import NamedTuple, TypedDict
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC_ROOT = REPO_ROOT / "src"
 GATEWAY_ROOT = SRC_ROOT / "gateway"
 TESTS_ROOT = REPO_ROOT / "tests"
-# The otari-agent workspace member (cli/pyproject.toml); its files are checked
+# The otari-cli workspace member (cli/pyproject.toml); its files are checked
 # relative to this root so the "otari_agent" rule key matches them.
 CLI_ROOT = REPO_ROOT / "cli" / "src"
 # The library workspace members, each checked whole against the rule it maps to.
@@ -209,7 +210,7 @@ RULES: dict[str, LayerRule] = {
             "pydantic_settings",
             "fastapi",
         ],
-        "description": "Light CLI (otari-agent)",
+        "description": "Light CLI (otari-cli)",
     },
     # The web search and fetch libraries are built to run without otari: import
     # one, give it a key, call it. Neither imports the other either, so each
@@ -434,7 +435,7 @@ def check_file(file_path: Path, src_root: Path, rule_key: str | None = None) -> 
         return []
 
     try:
-        tree = ast.parse(file_path.read_text(encoding="utf-8"), filename=str(file_path))
+        tree = _parsed(file_path.read_text(encoding="utf-8"), str(file_path))
     except SyntaxError as exc:
         # Unparseable files cannot be checked; ruff fails the same lint run on
         # them, so warn here rather than duplicating the failure.
@@ -442,7 +443,7 @@ def check_file(file_path: Path, src_root: Path, rule_key: str | None = None) -> 
         return []
 
     violations: list[tuple[int, str, str]] = []
-    for node in ast.walk(tree):
+    for node in _walk(tree):
         if not isinstance(node, ast.Import | ast.ImportFrom):
             continue
         for module in _imported_modules(node, file_path, src_root):
@@ -540,12 +541,35 @@ ROUTE_DATABASE_IMPORT_BASELINE = (
     "gateway/api/routes/rerank.py",
     "gateway/api/routes/responses.py",
     "gateway/api/routes/routing.py",
-    "gateway/api/routes/scoped_budgets.py",
     "gateway/api/routes/settings.py",
     "gateway/api/routes/tool_settings.py",
     "gateway/api/routes/usage.py",
     "gateway/api/routes/users.py",
 )
+
+
+@functools.cache
+def _parsed(source: str, filename: str) -> ast.Module:
+    """The tree of ``source``, parsed once however many rules read the file.
+
+    Keyed on the text rather than the path, so a file rewritten between two
+    checks is parsed again. Every rule shares the tree, so none may change it.
+    """
+    return ast.parse(source, filename=filename)
+
+
+def _walk(node: ast.AST) -> Iterable[ast.AST]:
+    """Every node under ``node``, in ``ast.walk``'s order, with a module's walk kept on the module.
+
+    Most rules walk whole modules, and they share the trees ``_parsed`` keeps, so the walk is made once.
+    """
+    if not isinstance(node, ast.Module):
+        return ast.walk(node)
+    walked: list[ast.AST] | None = getattr(node, "_walked", None)
+    if walked is None:
+        walked = list(ast.walk(node))
+        node._walked = walked  # type: ignore[attr-defined]
+    return walked
 
 
 def _parsed_modules(src_root: Path, scope: str, exempt: tuple[str, ...] = ()) -> Iterator[tuple[str, ast.Module]]:
@@ -559,7 +583,7 @@ def _parsed_modules(src_root: Path, scope: str, exempt: tuple[str, ...] = ()) ->
         if exempted or "__pycache__" in py_file.parts:
             continue
         try:
-            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+            tree = _parsed(py_file.read_text(encoding="utf-8"), str(py_file))
         except SyntaxError:
             continue  # check_file already reports an unparseable file.
         yield relative_path, tree
@@ -568,7 +592,7 @@ def _parsed_modules(src_root: Path, scope: str, exempt: tuple[str, ...] = ()) ->
 def _database_imports(tree: ast.Module) -> list[tuple[int, str]]:
     """Return the line and module of each import of a database library in a module."""
     found: list[tuple[int, str]] = []
-    for node in ast.walk(tree):
+    for node in _walk(tree):
         if isinstance(node, ast.Import):
             modules = [alias.name for alias in node.names]
         elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module is not None:
@@ -640,7 +664,6 @@ TRANSACTION_CONTROL_BASELINE = (
     "gateway/api/routes/organization_pricing.py",
     "gateway/api/routes/pricing.py",
     "gateway/api/routes/routing.py",
-    "gateway/api/routes/scoped_budgets.py",
     "gateway/api/routes/settings.py",
     "gateway/api/routes/tool_settings.py",
     "gateway/api/routes/users.py",
@@ -696,7 +719,7 @@ def _transaction_calls(tree: ast.Module) -> list[tuple[int, str]]:
     """Return the line and name of each commit, rollback or begin_nested call in a module."""
     return sorted(
         (node.lineno, node.func.attr)
-        for node in ast.walk(tree)
+        for node in _walk(tree)
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in TRANSACTION_CALLS
     )
 
@@ -751,7 +774,7 @@ def _called_name(func: ast.expr) -> str | None:
 def _unit_of_work_constructions(node: ast.AST) -> list[ast.Call]:
     """Return each Unit of Work construction under a node, in source order."""
     calls = (
-        call for call in ast.walk(node) if isinstance(call, ast.Call) and _called_name(call.func) == UNIT_OF_WORK_TYPE
+        call for call in _walk(node) if isinstance(call, ast.Call) and _called_name(call.func) == UNIT_OF_WORK_TYPE
     )
     return sorted(calls, key=lambda call: call.lineno)
 
@@ -773,7 +796,7 @@ def _renamed_unit_of_work_imports(tree: ast.Module, file_path: Path, src_root: P
     """
     return sorted(
         (node.lineno, alias.asname)
-        for node in ast.walk(tree)
+        for node in _walk(tree)
         if isinstance(node, ast.ImportFrom)
         and (node.module if node.level == 0 else _resolve_relative(node, file_path, src_root)) == UNIT_OF_WORK_MODULE
         for alias in node.names
@@ -968,7 +991,6 @@ COMPOSITION_ROOT_SCOPE = "gateway/api/deps"
 # the list only shrinks. Four of them hold a raw session and cannot move until the
 # session-taking service functions take a Unit of Work instead.
 COMPOSITION_ROOT_BEHAVIOR_BASELINE: tuple[tuple[str, str], ...] = (
-    ("gateway/api/deps/__init__.py", "_BatchAccountingClaim"),
     ("gateway/api/deps/tools.py", "_CodeExecutionEnvironmentPrices"),
     ("gateway/api/deps/tools.py", "_DirectToolAccounts"),
     ("gateway/api/deps/tools.py", "_DirectToolGates"),
@@ -1122,7 +1144,6 @@ FLAT_MODULE_BASELINE = (
     "gateway/services/provider_metadata_service.py",
     "gateway/services/runtime_settings_service.py",
     "gateway/services/sandbox_backend.py",
-    "gateway/services/search_backend.py",
     "gateway/services/secret_box.py",
     "gateway/services/selector_index_service.py",
     "gateway/services/tool_format.py",
@@ -1134,10 +1155,8 @@ FLAT_MODULE_BASELINE = (
     "gateway/services/vision.py",
     "gateway/services/web_extraction.py",
     "gateway/services/web_fetch_service.py",
-    "gateway/services/web_retrieval_backend.py",
     "gateway/services/web_retrieval_network.py",
     "gateway/services/web_retrieval_policy.py",
-    "gateway/services/web_search_providers.py",
     "gateway/services/workspace_scope.py",
 )
 
@@ -1381,7 +1400,7 @@ def _below_root_imports(src_root: Path, package: str) -> int:
     for relative_path, tree in _parsed_modules(src_root, "gateway"):
         if relative_path.startswith(inside):
             continue
-        for node in ast.walk(tree):
+        for node in _walk(tree):
             if isinstance(node, ast.ImportFrom):
                 module = node.module if node.level == 0 else _resolve_relative(node, src_root / relative_path, src_root)
                 reaches = module is not None and module.startswith(prefix)
@@ -1435,7 +1454,7 @@ COMPOSITION_ROOT_MODULE = "gateway/api/deps/__init__.py"
 # back three hundred lines of what a split had moved out. A fall must be recorded
 # here, so the room made cannot be spent again. The count says nothing about where
 # a builder belongs, which is a judgment no check can make.
-COMPOSITION_ROOT_SIZE_BASELINE = 87
+COMPOSITION_ROOT_SIZE_BASELINE = 81
 
 
 def _module_scope_statements(body: Iterable[ast.stmt]) -> Iterator[ast.stmt]:
@@ -1589,7 +1608,7 @@ def _imported_domain(module: str, layer: str, packages: Container[str]) -> str |
 
 def _import_statements(tree: ast.Module, file_path: Path, src_root: Path) -> Iterator[tuple[int, list[str]]]:
     """Yield the line of each import statement in a module and the absolute module paths it pulls in."""
-    for node in ast.walk(tree):
+    for node in _walk(tree):
         if isinstance(node, ast.Import | ast.ImportFrom):
             yield node.lineno, _imported_modules(node, file_path, src_root)
 
@@ -2368,7 +2387,7 @@ def _import_graph(src_root: Path) -> dict[str, set[str]]:
     for file_path in files:
         name = _module_name(file_path.relative_to(src_root).as_posix())
         try:
-            tree = ast.parse(file_path.read_text(encoding="utf-8"), filename=str(file_path))
+            tree = _parsed(file_path.read_text(encoding="utf-8"), str(file_path))
         except SyntaxError:
             continue
         imported: set[str] = set()
@@ -2478,7 +2497,6 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
             "gateway/api/routes/catalog.py",
             "gateway/api/routes/keys.py",
             "gateway/api/routes/organization_keys.py",
-            "gateway/api/routes/scoped_budgets.py",
             "gateway/api/routes/users.py",
             "gateway/repositories/overview/overview_repository.py",
             "gateway/repositories/users_repository.py",
@@ -2503,7 +2521,6 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
         "repository": "gateway/repositories/budgets/budget_repository.py",
         "baseline": (
             "gateway/api/routes/budgets.py",
-            "gateway/api/routes/scoped_budgets.py",
             "gateway/api/routes/users.py",
             "gateway/repositories/budgets/scoped_budget_repository.py",
             "gateway/repositories/overview/overview_repository.py",
@@ -2530,7 +2547,6 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
     "gateway.models.budgets.ScopedBudget": {
         "repository": "gateway/repositories/budgets/scoped_budget_repository.py",
         "baseline": (
-            "gateway/api/routes/scoped_budgets.py",
             "gateway/repositories/overview/overview_repository.py",
             "gateway/repositories/tenancy/organization_member_repository.py",
             "gateway/services/budgets/_member_policies.py",
@@ -2580,8 +2596,16 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
         "repository": "gateway/repositories/identity/oauth_app_grant_repository.py",
         "baseline": (),
     },
+    "gateway.models.identity.OAuthDynamicClient": {
+        "repository": "gateway/repositories/identity/oauth_dynamic_client_repository.py",
+        "baseline": (),
+    },
     "gateway.models.identity.OAuthIdentityLink": {
         "repository": "gateway/repositories/identity/oauth_identity_link_repository.py",
+        "baseline": (),
+    },
+    "gateway.models.identity.PersonalAccessToken": {
+        "repository": "gateway/repositories/identity/personal_access_token_repository.py",
         "baseline": (),
     },
     "gateway.models.identity.OIDCConnection": {
@@ -2589,7 +2613,7 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
         "baseline": (),
     },
     "gateway.models.inference.BatchRecord": {
-        "repository": None,
+        "repository": "gateway/repositories/inference/batch_repository.py",
         "baseline": ("gateway/services/batch_service.py",),
     },
     "gateway.models.inference.IdempotencyRecord": {
@@ -2845,7 +2869,6 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
     "gateway.models.tenancy.Organization": {
         "repository": "gateway/repositories/tenancy/organization_repository.py",
         "baseline": (
-            "gateway/api/routes/scoped_budgets.py",
             "gateway/repositories/tenancy/invitation_repository.py",
             "gateway/repositories/tenancy/organization_member_repository.py",
             "gateway/services/tenancy/provisioning_service.py",
@@ -2859,7 +2882,6 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
     "gateway.models.tenancy.OrganizationMember": {
         "repository": "gateway/repositories/tenancy/organization_member_repository.py",
         "baseline": (
-            "gateway/api/routes/scoped_budgets.py",
             "gateway/repositories/tenancy/invitation_repository.py",
             "gateway/repositories/users_repository.py",
             "gateway/services/budgets/_scoped_enforcement.py",
@@ -2871,7 +2893,6 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
             "gateway/repositories/tenancy/organization_member_repository.py",
             "gateway/repositories/tenancy/workspace_repository.py",
             "gateway/services/dashboard_session_service.py",
-            "gateway/services/tenancy/provisioning_service.py",
             "gateway/services/tenancy/webauthn_service.py",
         ),
     },
@@ -2887,11 +2908,9 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
         "repository": "gateway/repositories/tenancy/workspace_repository.py",
         "baseline": (
             "gateway/api/routes/_helpers.py",
-            "gateway/api/routes/catalog.py",
             "gateway/api/routes/keys.py",
             "gateway/api/routes/organization_keys.py",
             "gateway/api/routes/organization_routing.py",
-            "gateway/api/routes/scoped_budgets.py",
             "gateway/repositories/budgets/workspace_budget_default_repository.py",
             "gateway/repositories/overview/overview_repository.py",
             "gateway/repositories/tenancy/organization_member_repository.py",
@@ -2913,7 +2932,6 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
     "gateway.models.tenancy.WorkspaceMember": {
         "repository": "gateway/repositories/tenancy/workspace_repository.py",
         "baseline": (
-            "gateway/api/routes/scoped_budgets.py",
             "gateway/repositories/overview/overview_repository.py",
             "gateway/repositories/tenancy/organization_member_repository.py",
             "gateway/services/budgets/_scoped_enforcement.py",
@@ -2939,6 +2957,10 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
         "repository": "gateway/repositories/tools/mcp_sign_in_link_use_repository.py",
         "baseline": (),
     },
+    "gateway.models.tools.McpServerAlias": {
+        "repository": "gateway/repositories/tools/mcp_server_alias_repository.py",
+        "baseline": (),
+    },
     "gateway.models.tools.McpServerRequest": {
         "repository": "gateway/repositories/tools/mcp_server_request_repository.py",
         "baseline": (),
@@ -2961,10 +2983,7 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
     },
     "gateway.models.tools.WorkspaceMcpServer": {
         "repository": "gateway/repositories/tools/workspace_mcp_server_repository.py",
-        "baseline": (
-            "gateway/services/playground_service.py",
-            "gateway/services/tenancy/workspace_mcp_server_service.py",
-        ),
+        "baseline": ("gateway/services/tenancy/workspace_mcp_server_service.py",),
     },
     "gateway.models.tools.WorkspaceMcpServerGrant": {
         "repository": "gateway/repositories/tools/workspace_mcp_server_grant_repository.py",
@@ -2972,6 +2991,10 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
     },
     "gateway.models.tools.WorkspaceMcpServerLogo": {
         "repository": "gateway/repositories/tools/workspace_mcp_server_logo_repository.py",
+        "baseline": (),
+    },
+    "gateway.models.tools.WorkspaceMcpServerOverride": {
+        "repository": "gateway/repositories/tools/workspace_mcp_server_override_repository.py",
         "baseline": (),
     },
     "gateway.models.tools.WorkspaceWebSearchConfig": {
@@ -3036,7 +3059,6 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
             "gateway/api/routes/_pipeline.py",
             "gateway/api/routes/agent_telemetry.py",
             "gateway/api/routes/batches.py",
-            "gateway/api/routes/catalog.py",
             "gateway/api/routes/code_execution.py",
             "gateway/api/routes/users.py",
             "gateway/repositories/users_repository.py",
@@ -3050,7 +3072,6 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
         "baseline": (
             "gateway/api/routes/budgets.py",
             "gateway/api/routes/keys.py",
-            "gateway/api/routes/organization_keys.py",
             "gateway/api/routes/users.py",
             "gateway/repositories/budgets/budget_repository.py",
             "gateway/repositories/budgets/end_user_repository.py",
@@ -3061,7 +3082,6 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
             "gateway/services/budgets/_reservations.py",
             "gateway/services/external_usage_service.py",
             "gateway/services/model_access.py",
-            "gateway/services/playground_service.py",
         ),
     },
 }
@@ -3113,7 +3133,7 @@ def _module_bindings(tree: ast.Module, file_path: Path, src_root: Path) -> dict[
     def bind(name: str, target: str, line: int) -> None:
         bindings.setdefault(name, {}).setdefault(target, line)
 
-    for node in ast.walk(tree):
+    for node in _walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 head = alias.name.split(".")[0]
@@ -3138,7 +3158,7 @@ def _module_bindings(tree: ast.Module, file_path: Path, src_root: Path) -> dict[
 def _star_imports(tree: ast.Module, file_path: Path, src_root: Path) -> list[tuple[int, str]]:
     """Return the line and module of each star import in a module."""
     found: list[tuple[int, str]] = []
-    for node in ast.walk(tree):
+    for node in _walk(tree):
         if not isinstance(node, ast.ImportFrom) or all(alias.name != "*" for alias in node.names):
             continue
         base = node.module if node.level == 0 else _resolve_relative(node, file_path, src_root)
@@ -3192,7 +3212,7 @@ def _type_position_nodes(tree: ast.Module, bindings: dict[str, str]) -> set[int]
     A SQL cast takes a column, so its arguments stay uses.
     """
     positions: list[ast.expr] = []
-    for node in ast.walk(tree):
+    for node in _walk(tree):
         if isinstance(node, ast.arg) and node.annotation is not None:
             positions.append(node.annotation)
         elif isinstance(node, ast.AnnAssign):
@@ -3216,7 +3236,7 @@ def _type_position_nodes(tree: ast.Module, bindings: dict[str, str]) -> set[int]
                 positions.extend(keyword.value for keyword in node.keywords if keyword.arg == "bound")
             elif called in TYPE_CHECKS and len(node.args) > 1:
                 positions.append(node.args[1])
-    return {id(inner) for position in positions for inner in ast.walk(position)}
+    return {id(inner) for position in positions for inner in _walk(position)}
 
 
 def _model_uses(
@@ -3225,7 +3245,7 @@ def _model_uses(
     """Return the first line on which a module names each ORM model in an expression."""
     type_positions = _type_position_nodes(tree, bindings)
     uses: dict[str, int] = {}
-    for node in ast.walk(tree):
+    for node in _walk(tree):
         if not isinstance(node, ast.Name | ast.Attribute | ast.Call) or id(node) in type_positions:
             continue
         if isinstance(node, ast.Name | ast.Attribute) and not isinstance(node.ctx, ast.Load):
@@ -3295,9 +3315,33 @@ def _ambiguous_model_names(
 # Deliberately not a baseline: a baseline records debt and only shrinks, and this records the
 # design, which changes when the design does. Freezing it would block the move DOMAINS.md
 # schedules for these modules.
-COLUMN_WRITERS: dict[str, tuple[str, ...]] = {
-    "email_proven_at": ("gateway/core/address_proof.py",),
-    "email_verified_at": ("gateway/core/address_proof.py",),
+class ColumnOwners(NamedTuple):
+    """The modules that may write one column, and what keeping them few protects."""
+
+    modules: tuple[str, ...]
+    reason: str
+
+
+COLUMN_WRITERS: dict[str, ColumnOwners] = {
+    "email_proven_at": ColumnOwners(
+        ("gateway/core/address_proof.py",), "so that what an address proves is decided in one place"
+    ),
+    "email_verified_at": ColumnOwners(
+        ("gateway/core/address_proof.py",), "so that what an address proves is decided in one place"
+    ),
+    "granted_through": ColumnOwners(
+        (
+            "gateway/repositories/tenancy/organization_member_repository.py",
+            "gateway/services/tenancy/organization_domain_service.py",
+            "gateway/services/tenancy/organization_service.py",
+            "gateway/services/tenancy/provisioning_service.py",
+        ),
+        "so that what granted a membership is recorded only where one is granted",
+    ),
+    "ended_reason": ColumnOwners(
+        ("gateway/services/tenancy/organization_service.py",),
+        "so that why a membership ended is decided where its status changes",
+    ),
 }
 
 
@@ -3337,7 +3381,7 @@ def _assigned_column_names(node: ast.AST) -> Iterator[str]:
 
 
 def check_column_writers(src_root: Path) -> list[str]:
-    """Check that only the listed modules write each address-proof column.
+    """Check that only the listed modules write each column the map names.
 
     What counts as a write is in :func:`_assigned_column_names`. Reading a column, naming it
     in a docstring and comparing against it are not writes.
@@ -3348,22 +3392,22 @@ def check_column_writers(src_root: Path) -> list[str]:
     violations: list[str] = []
     seen: dict[str, set[str]] = {column: set() for column in COLUMN_WRITERS}
     for relative_path, tree in _parsed_modules(src_root, "gateway"):
-        for node in ast.walk(tree):
+        for node in _walk(tree):
             for column in _assigned_column_names(node):
                 if column not in COLUMN_WRITERS:
                     continue
                 seen[column].add(relative_path)
-                if relative_path not in COLUMN_WRITERS[column]:
+                if relative_path not in COLUMN_WRITERS[column].modules:
                     line = getattr(node, "lineno", 0)
                     violations.append(
                         f"{relative_path}:{line} assigns {column}; "
-                        f"only {', '.join(COLUMN_WRITERS[column])} may, so that what an address "
-                        f"proves is decided in one place"
+                        f"only {', '.join(COLUMN_WRITERS[column].modules)} may, "
+                        f"{COLUMN_WRITERS[column].reason}"
                     )
-    for column, writers in COLUMN_WRITERS.items():
+    for column, owners in COLUMN_WRITERS.items():
         # A listed module that is gone wrote nothing because it does not exist, which is a
         # different thing from one that stopped, and is plain in the diff that removed it.
-        still_there = {writer for writer in writers if (src_root / writer).is_file()}
+        still_there = {writer for writer in owners.modules if (src_root / writer).is_file()}
         violations.extend(
             f"{stale} no longer assigns {column}; remove it from COLUMN_WRITERS"
             for stale in sorted(still_there - seen[column])

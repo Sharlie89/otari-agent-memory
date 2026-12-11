@@ -16,7 +16,10 @@ classifier it needs from there is imported where it is called.
 from __future__ import annotations
 
 import asyncio
+import errno
 import math
+import os
+import ssl
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, TypeVar
@@ -52,7 +55,7 @@ from gateway.services.provider_kwargs import (
     no_candidate_configured_detail,
 )
 from gateway.services.sandbox_backend import SandboxNotReachableError
-from gateway.services.web_retrieval_backend import WebSearchNotReachableError
+from gateway.services.web_retrieval_network import PinnedTransportError
 from gateway.types.attempt import Attempt
 
 T = TypeVar("T")
@@ -67,6 +70,43 @@ LOCKED_IN_DETAIL = (
     "The routing policy's backups were not tried: a gateway-run tool had already run on this model, "
     "and a tool loop cannot move to another provider."
 )
+
+
+def _transport_detail(exc: BaseException) -> str | None:
+    """What may be logged of a transport failure: fields a network stack fills in, never a peer's text."""
+    if isinstance(exc, PinnedTransportError):
+        # Worded by the gateway's own address checks.
+        return str(exc)
+    if isinstance(exc, ssl.SSLError):
+        # Set only on OpenSSL's own error path.
+        reason = getattr(exc, "reason", None)
+        return reason if isinstance(reason, str) else None
+    if isinstance(exc, OSError) and isinstance(exc.errno, int):
+        # The text comes from the errno, not ``strerror``, which any caller can set.
+        name = errno.errorcode.get(exc.errno)
+        return f"{name} {os.strerror(exc.errno)}" if name else f"errno {exc.errno}"
+    return None
+
+
+def failure_cause(exc: BaseException) -> str:
+    """The innermost exception behind ``exc``, for the operator's log.
+
+    A provider SDK raises its own connection error with a fixed message ("Connection
+    error."), so why the connection failed is only on the exception it was raised from.
+    A provider's error text can echo the request, so the exception is named by its type,
+    plus only the transport details ``_transport_detail`` allows.
+    """
+    current = exc
+    seen = {id(current)}
+    while True:
+        context = None if current.__suppress_context__ else current.__context__
+        parent = getattr(current, "original_exception", None) or current.__cause__ or context
+        if not isinstance(parent, BaseException) or id(parent) in seen:
+            break
+        seen.add(id(parent))
+        current = parent
+    detail = _transport_detail(current)
+    return f"{type(current).__name__}: {detail}" if detail else type(current).__name__
 
 
 def provider_failure_http_exc(
@@ -301,6 +341,13 @@ def classify_local_attempt_error(exc: BaseException) -> tuple[bool, str]:
             return True, f"http_{status_code}_billing"
         return True, f"http_{status_code}"
 
+    # A refusal any-llm raises before the provider assigns a status (a parameter the
+    # provider cannot express, a request shape it rejects) is the provider's answer,
+    # not an unplaced fault, so it does not raise the exhaustion log to an error.
+    failure = UpstreamFailure(exc)
+    if failure.mapping is not None:
+        return True, error_code_of(failure.headers) or "invalid_request"
+
     return True, "unknown"
 
 
@@ -353,9 +400,9 @@ async def walk_attempts(
     ``on_terminal`` is called with the candidate the walk actually stopped on,
     before the terminal error is raised. The caller cannot infer it: exhaustion
     reaches the last candidate, while a tool-loop lock-in, a gateway-side refusal
-    for one candidate (a refused reservation top-up, an unpriced fallback), or the
-    tool-iteration cap can stop the walk early. In those cases, attributing the
-    failure to the end of the plan would name a provider that was never called.
+    for one candidate (a refused reservation top-up), or the tool-iteration cap
+    can stop the walk early. In those cases, attributing the failure to the end
+    of the plan would name a provider that was never called.
 
     ``on_absorbed`` is awaited for each provider failure the walk *recovers* from,
     once the next candidate is about to be sent the request. It exists so the
@@ -476,11 +523,10 @@ async def walk_attempts(
                 await drop_admission(False)
             continue
         except HTTPException:
-            # A gateway-side refusal for this candidate (a refused reservation
-            # top-up, an unpriced fallback under `require_pricing`), not a provider
-            # failure to try the next one for. Report the candidate it happened on:
-            # the caller cannot infer it, and defaulting to the end of the plan
-            # would name a provider that was never called.
+            # A gateway-side refusal for this candidate (a refused reservation top-up),
+            # not a provider failure to try the next one for. Report the candidate it
+            # happened on: the caller cannot infer it, and defaulting to the end of the
+            # plan would name a provider that was never called.
             if drop_admission is not None and not locked_in:
                 # Refused before the provider answered, so its request is not counted against the model.
                 await drop_admission(False)
@@ -497,7 +543,7 @@ async def walk_attempts(
             if on_terminal is not None:
                 on_terminal(attempt)
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
-        except (SandboxNotReachableError, WebSearchNotReachableError):
+        except SandboxNotReachableError:
             raise
         except asyncio.CancelledError:
             # The catch below is `BaseException` so a provider client raising
@@ -512,7 +558,7 @@ async def walk_attempts(
         except BaseException as exc:
             retryable, error_class = classify_error(exc)
             logger.warning(
-                "Attempt failed policy=%s position=%d instance=%s model=%s error=%s retryable=%s locked_in=%s",
+                "Attempt failed policy=%s position=%d instance=%s model=%s error=%s retryable=%s locked_in=%s cause=%s",
                 policy_name,
                 attempt.position,
                 attempt.instance,
@@ -520,6 +566,7 @@ async def walk_attempts(
                 error_class,
                 retryable,
                 locked_in,
+                failure_cause(exc),
             )
             last_exc = exc
             last_failed = attempt

@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.log_config import logger
 from gateway.models.money import to_usd
-from gateway.models.pricing import MODEL_KIND, ModelPricing, PricingKind, rates_of
+from gateway.models.pricing import MODEL_KIND, ModelPricing, PricingKind
 from gateway.repositories.pricing import OrganizationModelPricingRepository
 from gateway.services.pricing import DeploymentPricingService
 from gateway.services.pricing_service import (
@@ -24,7 +24,6 @@ from gateway.services.pricing_service import (
 )
 from gateway.services.provider_kwargs import normalize_pricing_key
 from gateway.services.tools import configured_tools_to_price, deployment_tool_rate_keys, enriching_fetch_tool
-from gateway.types.price_rates import dump_rates, load_rates
 from gateway.types.tool_charges import InstanceRateKey
 
 
@@ -34,7 +33,7 @@ async def warn_if_require_pricing_without_pricing(
     """Warn at startup, at ``level``, when require_pricing is on but no pricing is configured.
 
     With ``require_pricing=True`` (the default), any model lacking a pricing
-    entry is rejected with HTTP 402 — so a deployment with zero pricing rows
+    entry is rejected with HTTP 402, so a deployment with zero pricing rows
     would reject every billable request. Surface that loudly rather than letting
     operators discover it via failed traffic.
 
@@ -120,8 +119,8 @@ async def warn_about_unpriced_web_tools(config: GatewayConfig, db: AsyncSession)
 async def warn_if_gateway_tools_lack_pricing(config: GatewayConfig, db: AsyncSession) -> None:
     """Warn at startup when a configured gateway-run tool priced under ``otari:<tool>`` has no per-request rate.
 
-    Those are code execution, and web search on the legacy settings or on the
-    old backend; :func:`warn_about_unpriced_web_tools` names the search and
+    Those are code execution, and web search on the legacy settings;
+    :func:`warn_about_unpriced_web_tools` names the search and
     fetch tools priced by their own row. With ``require_pricing`` on, an
     unpriced tool is refused at admission, so this warning is what tells the
     operator *before* the first 402 rather than after. With ``require_pricing``
@@ -156,15 +155,6 @@ async def warn_if_gateway_tools_lack_pricing(config: GatewayConfig, db: AsyncSes
             ", ".join(unpriced),
             keys,
         )
-
-
-def _same_rates_block(stored: ModelPricing, configured: ModelPricing) -> bool:
-    """Whether two versions' ``rates`` blocks agree, numbers compared by value.
-
-    The columns cannot tell apart two blocks that differ only where no column
-    reaches, such as a rate on another modality.
-    """
-    return load_rates(dump_rates(rates_of(stored))) == load_rates(dump_rates(rates_of(configured)))
 
 
 async def initialize_pricing_from_config(
@@ -258,7 +248,6 @@ async def initialize_pricing_from_config(
             current is not None
             and current.effective_at >= latest_dated.get(model_key, current.effective_at)
             and DeploymentPricingService.rates_match(current, new_pricing)
-            and _same_rates_block(current, new_pricing)
         ):
             logger.debug("Pricing for '%s' is unchanged; keeping the version in force", model_key)
             continue
