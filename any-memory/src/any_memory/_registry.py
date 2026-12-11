@@ -16,12 +16,13 @@ if TYPE_CHECKING:
 def _providers() -> dict[str, type["AnyMemory"]]:
     # Imported on first use: each provider subclasses AnyMemory, whose module imports this one.
     from any_memory.providers.everos import EverOSProvider
+    from any_memory.providers.langgraph_store import LangGraphStoreProvider
     from any_memory.providers.mcp import McpProvider
     from any_memory.providers.mem0 import Mem0Provider
     from any_memory.providers.otari_protocol import OtariProtocolProvider
     from any_memory.providers.zep import ZepProvider
 
-    providers = (EverOSProvider, McpProvider, Mem0Provider, OtariProtocolProvider, ZepProvider)
+    providers = (EverOSProvider, LangGraphStoreProvider, McpProvider, Mem0Provider, OtariProtocolProvider, ZepProvider)
     return {provider.METADATA.name: provider for provider in providers}
 
 

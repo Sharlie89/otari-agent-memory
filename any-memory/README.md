@@ -39,7 +39,7 @@ AnyMemory.get_provider_metadata("everos")
 
 - `api_base`: the service's URL. Required: a memory provider is a service you run or rent.
 - `api_key`: sent as `Authorization: Bearer <key>` when set, unless the provider's own scheme differs
-  (`mem0` sends `Token <key>`, `zep` sends `Api-Key <key>`).
+  (`mem0` sends `Token <key>`, `zep` sends `Api-Key <key>`, `langgraph-store` sends `X-Api-Key: <key>`).
 - `timeout`: seconds per request, 10 by default.
 - `client`: an `httpx.AsyncClient` you own. The provider sends every request through it, with its own
   timeout and without following a redirect, and never closes it or changes its settings.
@@ -166,6 +166,32 @@ It declares `member_scope`. The limits:
   author, so only a member who manages the workspace forgets a workspace fact.
 - Each call looks the owner's graph up first (`POST /graphs/lookup`), so a recall is up to four requests,
   two of them in parallel per owner.
+
+### `langgraph-store`
+
+The long-term memory store of a [LangGraph Agent Server](https://docs.langchain.com/langsmith/agent-server),
+a LangSmith Deployment or a self-hosted one, over its `/store/items` API. `api_base` is the deployment's URL;
+an `api_key`, where the server asks for one, is a LangSmith API key sent as `X-Api-Key`.
+
+| Otari | LangGraph store |
+|---|---|
+| workspace scope | namespace `("otari", <workspace>, "workspace")` |
+| member | namespace `("otari", <workspace>, "members", <member>)` |
+| `add` | `PUT /store/items`, keyed by the write's idempotency key (else a new UUID), with the text, kind, source and observed time in the value and only the text indexed |
+| `recall`, `search` | `POST /store/items/search` with each namespace the member may see as the prefix, merged by score |
+| `get`, `forget` | `GET` or `DELETE /store/items` with the key, in each namespace the member may see |
+| `erase` | `POST /store/items/search` under `("otari", <workspace>)` and a `DELETE` per item, until none is left |
+
+It declares `member_scope`. Unlike the other adapters, the store keeps what it is sent and extracts nothing:
+
+- A write is kept as written, synchronously, so the receipt is `accepted` with the key as its id, and a
+  repeated write (same idempotency key) replaces the item instead of adding a second.
+- Semantic search needs the deployment's store to configure an index (`store.index` in `langgraph.json`);
+  without one, a query matches without ranking.
+- No `feedback`, `history`, `review`, `tombstones` or `search_filters`, and no consolidation: two writes
+  of the same fact are two items. The store keeps no author, so only a member who manages the workspace
+  forgets a workspace item.
+- The store has no delete by prefix, so `erase` deletes item by item, a hundred at a time.
 
 ### `mcp`
 

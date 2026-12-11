@@ -179,8 +179,20 @@ def _zep() -> Answer:
     return answer
 
 
+def _langgraph_store() -> Answer:
+    """A LangGraph store: a put keeps the item as sent and embeds its text for search, in the request."""
+
+    def answer(request: httpx.Request) -> tuple[httpx.Response, float]:
+        if request.url.path == "/store/items" and request.method == "PUT":
+            return httpx.Response(204), 0.2
+        return httpx.Response(404), 0.0
+
+    return answer
+
+
 SCENARIOS: dict[str, Scenario] = {
     "everos": Scenario(_everos),
+    "langgraph-store": Scenario(_langgraph_store),
     "mcp": Scenario(_mcp),
     "mem0": Scenario(_mem0, {"api_key": "m0-key"}),
     "otari-protocol": Scenario(_otari_protocol),

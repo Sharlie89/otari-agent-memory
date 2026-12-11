@@ -42,7 +42,7 @@ from gateway.ports.memory_backend_port import (
     WriteReceipt,
 )
 
-EXTERNAL_MEMORY_PROVIDER_TYPES = ("everos", "mcp", "mem0", "otari-protocol", "zep")
+EXTERNAL_MEMORY_PROVIDER_TYPES = ("everos", "langgraph-store", "mcp", "mem0", "otari-protocol", "zep")
 DEFAULT_TIMEOUT_S = 5.0
 """Per call, an add to EverOS being two requests; automatic recall is bounded by its caller as well."""
 
