@@ -196,7 +196,10 @@ def _segments_key(path: str) -> list[tuple[int, str | int]]:
 class ItemFields(_Strict):
     """Where a result holds its items, and where each item holds what memory reads of it."""
 
-    items: Path | None = Field(default=None, description="The list of items; unset, the result is the list.")
+    items: Path | None = Field(
+        default=None,
+        description="The list of items; unset, the result is the list. A get may hold one object there instead.",
+    )
     id: Path = "id"
     text: Path = Field(default="text", description="A string, or a list of strings joined by new lines.")
     relevance: Path | None = None

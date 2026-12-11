@@ -561,6 +561,41 @@ async def test_a_mapped_get_finds_the_item_by_id_forget_counts_one_and_erase_nam
     assert server.calls[-1][:2] == ("delete_workspace", {"workspace": "ws-1"})
 
 
+@pytest.mark.parametrize(
+    ("items", "answer"),
+    [
+        # Mem0's get_memory answers the memory itself.
+        (None, {"id": "m-1", "memory": "We deploy on Thursdays."}),
+        ("edge", {"edge": {"id": "m-1", "memory": "We deploy on Thursdays."}}),
+        (None, [{"id": "m-1", "memory": "We deploy on Thursdays."}]),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_mapped_get_reads_one_object_as_the_item_as_well_as_a_list(items: str | None, answer: Any) -> None:
+    get = {
+        "tool": "get_memory",
+        "arguments": {"memory_id": "item_id", "workspace": "workspace_id"},
+        "results": {"items": items, "id": "id", "text": "memory"},
+    }
+    server = _graph_server(get_memory=lambda a, m: answer)
+    found = await _provider(server, mapping={**GRAPH_MAPPING, "get": get}).get(CTX, "m-1")
+    assert (found.item.id, found.item.text) == ("m-1", "We deploy on Thursdays.")
+
+
+@pytest.mark.asyncio
+async def test_a_mapped_get_s_one_object_is_checked_like_a_listed_item_and_search_still_needs_a_list() -> None:
+    get = {"tool": "get_memory", "arguments": {"memory_id": "item_id", "workspace": "workspace_id"}}
+    server = _graph_server(get_memory=lambda a, m: {"id": "m-1"})
+    with pytest.raises(ProviderError) as raised:
+        await _provider(server, mapping={**GRAPH_MAPPING, "get": get}).get(CTX, "m-1")
+    assert raised.value.tag == "unexpected_response"
+
+    server = _graph_server(search_nodes=lambda a, m: {"entities": {"name": "n-1", "observations": ["x"]}})
+    with pytest.raises(ProviderError) as raised:
+        await _provider(server, mapping=GRAPH_MAPPING).search(CTX, "deploy", limit=5)
+    assert raised.value.tag == "unexpected_response"
+
+
 @pytest.mark.asyncio
 async def test_an_operation_the_mapping_leaves_out_fails_when_called() -> None:
     mapping = {key: value for key, value in GRAPH_MAPPING.items() if key != "get"}
