@@ -594,3 +594,19 @@ own.
 - A mapping is data checked at build time (sources from a fixed list, constants, dotted paths), never
   a template, and requires `workspace_id` in every tool unless the operator declares the server's
   memory shared by every workspace.
+
+### 2026-12-11, Mem0 (any-memory)
+
+The first hosted memory service, reached with an API key only.
+
+- An id is not proof of ownership. Mem0's get, delete and feedback take a memory id alone, so the
+  adapter reads the memory first and treats one whose `app_id` or `user_id` is not the caller's as not
+  found, before it deletes or sends feedback. A provider whose by-id calls carry no tenant needs the
+  same read.
+- Write to the asynchronous endpoint, not the default one. Mem0's v1 add extracts inside the request;
+  v3 always queues and answers an event. The conformance fake keeps both, so an adapter on the old
+  endpoint fails there.
+- Put the tenant in two fields when the service has them. A search filters on `app_id` (the
+  workspace) and on a `user_id` that also names the workspace, so a field the service drops or
+  ignores does not merge two workspaces' memories.
+- Its auth scheme is `Token <key>`, not `Bearer`: read the scheme from the reference, not from habit.
