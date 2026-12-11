@@ -179,7 +179,27 @@ def _zep() -> Answer:
     return answer
 
 
+def _cognee() -> Answer:
+    """Cognee as its server's ``/remember`` route behaves on a write.
+
+    Without ``run_in_background`` it adds the data and runs cognify, chunking,
+    embedding and extracting a graph with a model, inside the request. With it,
+    it answers ``running`` at once and does both in a background task.
+    """
+
+    def answer(request: httpx.Request) -> tuple[httpx.Response, float]:
+        if request.url.path == "/api/v1/remember":
+            dataset = {"dataset_name": "d", "dataset_id": None, "pipeline_run_id": None, "items_processed": 0}
+            if b'name="run_in_background"\r\n\r\ntrue\r\n' in request.read():
+                return httpx.Response(200, json={"status": "running", **dataset}), 0.05
+            return httpx.Response(200, json={"status": "completed", **dataset}), EXTRACTION_SECONDS
+        return httpx.Response(404), 0.0
+
+    return answer
+
+
 SCENARIOS: dict[str, Scenario] = {
+    "cognee": Scenario(_cognee, {"api_key": "c-key"}),
     "everos": Scenario(_everos),
     "mcp": Scenario(_mcp),
     "mem0": Scenario(_mem0, {"api_key": "m0-key"}),

@@ -627,3 +627,27 @@ facts Zep extracts from it, edges of a graph.
   a stale fact acts on it.
 - Erasing by a listing that matches by substring (`otari:ws-1:` also matches `otari:ws-10:`) checks
   each hit for the exact prefix before deleting.
+
+### 2026-12-11, Cognee (any-memory)
+
+The first provider read from its server's source: Cognee Cloud serves the self-hosted server's API but does
+not publish its OpenAPI, so the shapes came from the routers in `topoteretes/cognee`.
+
+- Decide what an item is by what the service reads and deletes by id inside a tenant. Cognee's search
+  returns passages (chunks), but only the data item (one write) can be read and deleted within a dataset,
+  and a passage carries its document's id (`document_id`), so the item is the data item and a search keeps
+  one hit per document.
+- Read how a score is ordered before turning it into a relevance. Cognee's `CHUNKS` search scores by cosine
+  distance, lower being closer.
+- A write field the service interprets is not a text field. Cognee's `raw_data` fetches a URL, reads a path
+  or connects to a database when the string looks like one, so the text goes as a file upload, each with a
+  name of its own, since an upload whose name Cognee holds with other content is refused.
+- Make a tenant's name injective before relying on a prefix. Dataset names are built from ids, so any
+  character outside a safe set is escaped (`_` and hex) and the separator (`__`) is one no escaped id
+  holds; `erase` then matches by exact name or exact prefix.
+- Check that the service partitions what it searches, not only what it names. Without backend access
+  control Cognee keeps one store every dataset shares; its answer then has no per-dataset entries, and the
+  adapter refuses it rather than return another workspace's passages.
+- A tenant that does not exist yet can fail a whole read: Cognee answers 404 for a dataset name it does not
+  hold, and for a dataset not yet indexed. Resolve tenants to ids from a listing first, and read a 404 on
+  a search as no items.

@@ -39,7 +39,7 @@ AnyMemory.get_provider_metadata("everos")
 
 - `api_base`: the service's URL. Required: a memory provider is a service you run or rent.
 - `api_key`: sent as `Authorization: Bearer <key>` when set, unless the provider's own scheme differs
-  (`mem0` sends `Token <key>`, `zep` sends `Api-Key <key>`).
+  (`mem0` sends `Token <key>`, `zep` sends `Api-Key <key>`, `cognee` sends `X-Api-Key: <key>`).
 - `timeout`: seconds per request, 10 by default.
 - `client`: an `httpx.AsyncClient` you own. The provider sends every request through it, with its own
   timeout and without following a redirect, and never closes it or changes its settings.
@@ -166,6 +166,54 @@ It declares `member_scope`. The limits:
   author, so only a member who manages the workspace forgets a workspace fact.
 - Each call looks the owner's graph up first (`POST /graphs/lookup`), so a recall is up to four requests,
   two of them in parallel per owner.
+
+### `cognee`
+
+[Cognee](https://www.cognee.ai) over its HTTP API, under `/api/v1`. A Cognee Cloud tenant serves the same API
+as a self-hosted server at its own host, `https://tenant-<id>.aws.cognee.ai` (or `.gcp.cognee.ai`), which is
+the `api_base`. It needs an API key, sent as `X-Api-Key: <key>`; the base URL names the tenant, so no
+`X-Tenant-Id` is sent.
+
+| Otari | Cognee |
+|---|---|
+| workspace scope | the dataset `otari__<workspace>` |
+| member | the dataset `otari__<workspace>__<member>` |
+| an item | a data item: one write is one text document, and its id is the data item's |
+| `add` | `POST /remember` of the text as a file upload, with `datasetName`, `run_in_background` and `self_improvement` off; the dataset is created by its first write |
+| `recall`, `search` | `POST /search` with `search_type` `CHUNKS` on each dataset the member may see, merged by score, one item per document |
+| `get` | `GET /datasets/{dataset}/data/{id}/raw` on each dataset the member may see |
+| `forget` | that read, then `DELETE /datasets/{dataset}/data/{id}` |
+| `erase` | `GET /datasets`, then `DELETE /datasets/{id}` for the workspace's dataset and each member's |
+
+In a dataset name, a character other than a letter, a digit or `-` is written as `_` and its UTF-8 bytes in
+hex, so no two owners share a name and `erase` matches a workspace's datasets by exact name or exact prefix
+(`otari__ws-1__` never matches `otari__ws-10`). A call lists the datasets when it meets an owner whose
+dataset it has not found yet, and the object keeps the ids it found.
+
+An item is the data item rather than a passage or a graph node because that is what Cognee reads, deletes
+and lists by id inside a dataset, so `get` and `forget` can check the dataset first. It declares
+`member_scope`. The limits:
+
+- A write is stored, then chunked, embedded and extracted into a graph in the background, so the receipt is
+  `pending` with no item id, and the item is found only once Cognee has indexed it. Without
+  `run_in_background`, `/remember` runs that work inside the request.
+- The text is uploaded as a file, not sent as `raw_data`, which Cognee reads as a URL, a path or a
+  connection string when it looks like one. Each upload has a file name of its own (the write's idempotency
+  key where it has one), since Cognee refuses a file whose name it holds with other content.
+- A search hit is a passage. Each document counts once, with its best passage as its text and the
+  passage's cosine distance turned into a relevance (`1 - distance`). Otari writes are short, so a passage
+  is usually the whole write; `get` returns the whole write.
+- The Otari kind, whether the text came from outside and when it was observed go in the document's
+  `external_metadata`, which nothing reads back: every item comes back as `fact`. No `feedback`, `review`,
+  `tombstones`, `history` or `search_filters`.
+- Forgetting deletes the data item with its passages and the graph only it produced. Cognee keeps no author,
+  so only a member who manages the workspace forgets a workspace item.
+- It needs Cognee's backend access control, which keeps one store per dataset and which Cognee Cloud runs.
+  Without it Cognee searches a store every dataset shares, and a search is refused with
+  `access_control_required`. Two datasets the key may read under one name (one shared by another user)
+  are refused with `ambiguous_dataset`.
+- An error is tagged with Cognee's `code` where it sends one, else the error class its `detail` ends with
+  (`PermissionDeniedError`), else `http_<status>`.
 
 ### `mcp`
 

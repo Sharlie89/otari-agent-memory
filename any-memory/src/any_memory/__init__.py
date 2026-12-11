@@ -8,7 +8,7 @@ async with AnyMemory.create("otari-protocol", api_base="https://memory.example.c
 
 # The library's own version, bumped in the PR that changes the library. Set
 # before the imports: ``_http`` reads it while this package is still importing.
-__version__ = "0.6.0"
+__version__ = "0.7.0"
 
 from any_memory._api import DEFAULT_TIMEOUT, AnyMemory
 from any_memory._errors import (
