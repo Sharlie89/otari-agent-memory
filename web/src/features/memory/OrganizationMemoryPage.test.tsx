@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { OrganizationMemoryPage } from "@/features/memory/OrganizationMemoryPage"
 import { API_ROOT } from "@/shared/api/client"
+import { organizationMemoryProvider } from "@/tests/memoryProviders"
 
 function jsonResponse(body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -17,14 +18,18 @@ afterEach(() => {
 })
 
 describe("OrganizationMemoryPage", () => {
-  it("holds the organization's memory switch", async () => {
+  it("holds the organization's memory switch and its provider", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-      expect(String(input)).toBe(`${API_ROOT}/organizations/me/memory`)
-      return jsonResponse({
-        organization_id: "org-1",
-        deployment_enabled: true,
-        enabled: true,
-      })
+      const url = String(input)
+      if (url === `${API_ROOT}/organizations/me/memory`) {
+        return jsonResponse({
+          organization_id: "org-1",
+          deployment_enabled: true,
+          enabled: true,
+        })
+      }
+      expect(url).toBe(`${API_ROOT}/organizations/me/memory/provider`)
+      return jsonResponse(organizationMemoryProvider())
     })
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false } },
@@ -40,6 +45,9 @@ describe("OrganizationMemoryPage", () => {
     ).toBeInTheDocument()
     expect(
       await screen.findByRole("switch", { name: "Agent memory" }),
+    ).toBeInTheDocument()
+    expect(
+      await screen.findByRole("switch", { name: "Let workspaces choose" }),
     ).toBeInTheDocument()
   })
 })

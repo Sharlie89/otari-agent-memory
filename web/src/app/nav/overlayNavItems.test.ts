@@ -79,6 +79,7 @@ describe("a build that replaces the nav-item module", () => {
       "Accounts",
       "Hosted providers",
       "Subagent router",
+      "Memory providers",
       "Deployment budgets",
       "Web search",
       "Code execution pricing",
