@@ -72,7 +72,7 @@ const BASE_NAV_SECTIONS = [
         to: "/traces",
         label: "Traces",
         icon: FiList,
-        views: ["/requests"],
+        views: ["/requests", "/memory-usage"],
       },
       { to: "/people", label: "People", icon: FiUsers },
       { to: "/guardrails", label: "Guardrails", icon: FiShield },

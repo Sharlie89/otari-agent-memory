@@ -355,11 +355,16 @@ describe("nav registry", () => {
   it("files Requests under Traces and Router savings under Routing rather than rows of their own", () => {
     // Views under one title, each gated on its own surface inside the page,
     // so neither adds a row.
-    const views = { "/requests": "/traces", "/router-savings": "/routing" }
-    for (const [view, row] of Object.entries(views)) {
-      expect(NAV_ITEMS.find((item) => item.to === row)?.views).toEqual([view])
-      expect(NAV_ITEMS.map((item) => item.to)).not.toContain(view)
-      expect(railPathForPath(view)).toBe(row)
+    const views: Record<string, string[]> = {
+      "/traces": ["/requests", "/memory-usage"],
+      "/routing": ["/router-savings"],
+    }
+    for (const [row, rowViews] of Object.entries(views)) {
+      expect(NAV_ITEMS.find((item) => item.to === row)?.views).toEqual(rowViews)
+      for (const view of rowViews) {
+        expect(NAV_ITEMS.map((item) => item.to)).not.toContain(view)
+        expect(railPathForPath(view)).toBe(row)
+      }
     }
   })
 
@@ -1001,6 +1006,7 @@ const WORKSPACE = [
   "/traces",
   "/requests",
   "/router-savings",
+  "/memory-usage",
   "/people",
   "/guardrails",
   "/routing",

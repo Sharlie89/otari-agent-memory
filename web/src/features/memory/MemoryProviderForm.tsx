@@ -17,6 +17,7 @@ import {
 } from "@/shared/api/memoryProviders"
 
 import { LOCALITIES, LOCALITY_LABEL } from "./memoryProviderLabels"
+import { parsedPricing, pricingDraft } from "./memoryProviderPricing"
 
 interface Draft {
   name: string
@@ -24,6 +25,10 @@ interface Draft {
   apiBase: string
   apiKey: string
   locality: MemoryProviderLocality | ""
+  /** USD for one call, empty for no rate. */
+  perCall: string
+  /** Operations priced apart, as `recall=0.002, add=0.01`. */
+  perOperation: string
 }
 
 type DraftErrors = Partial<Record<keyof Draft, string>>
@@ -44,6 +49,7 @@ function draftFrom(
     apiBase: provider?.api_base ?? "",
     apiKey: "",
     locality: provider?.routing_locality ?? "",
+    ...pricingDraft(provider?.pricing),
   }
 }
 
@@ -69,6 +75,8 @@ function check(
     errors.apiKey = `${type.label} needs a key.`
   }
   if (draft.locality === "") errors.locality = "Say where it keeps memory."
+  const pricing = parsedPricing(draft)
+  if ("error" in pricing) errors[pricing.field] = pricing.error
   return errors
 }
 
@@ -115,6 +123,8 @@ export function MemoryProviderForm({
     setErrors(found)
     if (Object.keys(found).length > 0 || draft.locality === "") return
     const apiBase = draft.apiBase.trim() === "" ? null : draft.apiBase.trim()
+    const priced = parsedPricing(draft)
+    const pricing = "pricing" in priced ? priced.pricing : null
     if (provider) {
       const body: UpdateMemoryProviderRequest = {
         name: draft.name.trim(),
@@ -122,6 +132,11 @@ export function MemoryProviderForm({
       }
       if (apiBase !== provider.api_base) body.api_base = apiBase
       if (draft.apiKey !== "") body.api_key = draft.apiKey
+      if (
+        JSON.stringify(pricing) !== JSON.stringify(provider.pricing ?? null)
+      ) {
+        body.pricing = pricing
+      }
       update.mutate({ id: provider.id, body }, { onSuccess: onClose })
       return
     }
@@ -132,6 +147,7 @@ export function MemoryProviderForm({
         api_base: apiBase,
         api_key: draft.apiKey === "" ? null : draft.apiKey,
         routing_locality: draft.locality,
+        ...(pricing ? { pricing } : {}),
         enabled: true,
         is_default: false,
       },
@@ -225,6 +241,24 @@ export function MemoryProviderForm({
         description="Organizations can keep their workspaces to some localities, so say where it really runs."
         isInvalid={errors.locality !== undefined}
         errorMessage={errors.locality}
+      />
+      <Field
+        label="Price per call (USD)"
+        value={draft.perCall}
+        onChange={(perCall) => edit({ perCall })}
+        placeholder="0.001"
+        description="What the provider charges for one call, so its usage shows a cost. Leave it empty and calls are counted and timed, never priced."
+        isInvalid={errors.perCall !== undefined}
+        errorMessage={errors.perCall}
+      />
+      <Field
+        label="Price by operation (USD)"
+        value={draft.perOperation}
+        onChange={(perOperation) => edit({ perOperation })}
+        placeholder="recall=0.002, add=0.01"
+        description="Operations the provider prices apart, in place of the price per call: recall, search, get, add, forget, confirm, flag, erase."
+        isInvalid={errors.perOperation !== undefined}
+        errorMessage={errors.perOperation}
       />
     </FormDialog>
   )

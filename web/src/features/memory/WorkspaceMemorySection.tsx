@@ -20,6 +20,7 @@ import { useWorkspaceMemoryProvider } from "@/shared/api/memoryProviders"
 import { MemoryReviewQueue } from "./MemoryReviewQueue"
 import { providerName } from "./memoryProviderLabels"
 import { WorkspaceMemoryProviderSection } from "./WorkspaceMemoryProviderSection"
+import { WorkspaceMemoryProviderUsage } from "./WorkspaceMemoryProviderUsage"
 
 const MEMORY_LABEL = "Agent memory"
 const SHARED_LABEL = "Shared workspace memory"
@@ -446,6 +447,10 @@ export function WorkspaceMemorySection({
       </SettingsGroup>
       <p className="text-caption">{holdings(current)}</p>
       <MemoryReviewQueue workspaceId={workspaceId} canManage={canManage} />
+      <WorkspaceMemoryProviderUsage
+        workspaceId={workspaceId}
+        onExternalProvider={provider.data?.effective.kind === "external"}
+      />
       <div className="flex flex-wrap items-center gap-2">
         <Button
           variant="ghost"

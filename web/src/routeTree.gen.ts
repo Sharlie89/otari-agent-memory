@@ -31,6 +31,7 @@ import { Route as ToolsRouteImport } from './routes/tools'
 import { Route as UsageRouteImport } from './routes/usage'
 import { Route as WorkspacesRouteImport } from './routes/workspaces'
 import { Route as OverviewIndexRouteImport } from './routes/_overview.index'
+import { Route as OverviewMemoryUsageRouteImport } from './routes/_overview.memory-usage'
 import { Route as OverviewRequestsRouteImport } from './routes/_overview.requests'
 import { Route as OverviewTracesRouteImport } from './routes/_overview.traces'
 import { Route as AdminAccountsRouteImport } from './routes/admin.accounts'
@@ -184,6 +185,11 @@ const WorkspacesRoute = WorkspacesRouteImport.update({
 const OverviewIndexRoute = OverviewIndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => OverviewRoute,
+} as any)
+const OverviewMemoryUsageRoute = OverviewMemoryUsageRouteImport.update({
+  id: '/memory-usage',
+  path: '/memory-usage',
   getParentRoute: () => OverviewRoute,
 } as any)
 const OverviewRequestsRoute = OverviewRequestsRouteImport.update({
@@ -440,6 +446,7 @@ export interface FileRoutesByFullPath {
   '/tools': typeof ToolsRouteWithChildren
   '/usage': typeof UsageRoute
   '/workspaces': typeof WorkspacesRouteWithChildren
+  '/memory-usage': typeof OverviewMemoryUsageRoute
   '/requests': typeof OverviewRequestsRoute
   '/traces': typeof OverviewTracesRoute
   '/admin/accounts': typeof AdminAccountsRoute
@@ -501,6 +508,7 @@ export interface FileRoutesByTo {
   '/sessions': typeof SessionsRoute
   '/settings': typeof SettingsRoute
   '/usage': typeof UsageRoute
+  '/memory-usage': typeof OverviewMemoryUsageRoute
   '/requests': typeof OverviewRequestsRoute
   '/traces': typeof OverviewTracesRoute
   '/admin/accounts': typeof AdminAccountsRoute
@@ -569,6 +577,7 @@ export interface FileRoutesById {
   '/tools': typeof ToolsRouteWithChildren
   '/usage': typeof UsageRoute
   '/workspaces': typeof WorkspacesRouteWithChildren
+  '/_overview/memory-usage': typeof OverviewMemoryUsageRoute
   '/_overview/requests': typeof OverviewRequestsRoute
   '/_overview/traces': typeof OverviewTracesRoute
   '/admin/accounts': typeof AdminAccountsRoute
@@ -640,6 +649,7 @@ export interface FileRouteTypes {
     | '/tools'
     | '/usage'
     | '/workspaces'
+    | '/memory-usage'
     | '/requests'
     | '/traces'
     | '/admin/accounts'
@@ -701,6 +711,7 @@ export interface FileRouteTypes {
     | '/sessions'
     | '/settings'
     | '/usage'
+    | '/memory-usage'
     | '/requests'
     | '/traces'
     | '/admin/accounts'
@@ -768,6 +779,7 @@ export interface FileRouteTypes {
     | '/tools'
     | '/usage'
     | '/workspaces'
+    | '/_overview/memory-usage'
     | '/_overview/requests'
     | '/_overview/traces'
     | '/admin/accounts'
@@ -1008,6 +1020,13 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof OverviewIndexRouteImport
+      parentRoute: typeof OverviewRoute
+    }
+    '/_overview/memory-usage': {
+      id: '/_overview/memory-usage'
+      path: '/memory-usage'
+      fullPath: '/memory-usage'
+      preLoaderRoute: typeof OverviewMemoryUsageRouteImport
       parentRoute: typeof OverviewRoute
     }
     '/_overview/requests': {
@@ -1329,12 +1348,14 @@ declare module '@tanstack/react-router' {
 }
 
 interface OverviewRouteChildren {
+  OverviewMemoryUsageRoute: typeof OverviewMemoryUsageRoute
   OverviewRequestsRoute: typeof OverviewRequestsRoute
   OverviewTracesRoute: typeof OverviewTracesRoute
   OverviewIndexRoute: typeof OverviewIndexRoute
 }
 
 const OverviewRouteChildren: OverviewRouteChildren = {
+  OverviewMemoryUsageRoute: OverviewMemoryUsageRoute,
   OverviewRequestsRoute: OverviewRequestsRoute,
   OverviewTracesRoute: OverviewTracesRoute,
   OverviewIndexRoute: OverviewIndexRoute,

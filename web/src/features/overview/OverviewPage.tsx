@@ -35,9 +35,10 @@ import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 import { useDeployment, useSurfaces } from "@/shared/hooks/useDeployment"
 
 /**
- * The pathless `_overview` layout over `/`, `/traces` and `/requests`.
+ * The pathless `_overview` layout over `/`, `/traces`, `/requests` and
+ * `/memory-usage`.
  *
- * `/` is Home (`features/home/Home.tsx`, its index route), and the other two
+ * `/` is Home (`features/home/Home.tsx`, its index route), and the other three
  * are the views of Sessions under one title and tab row. A
  * caller with no organization gets the page that sends them to their
  * invitations instead.
@@ -159,6 +160,8 @@ function FirstRequestGuide({ isOperator }: { isOperator: boolean }) {
   return <SetupGuide canServeRequests={canServeRequests} />
 }
 
+const MEMORY_USAGE_PATH = "/memory-usage"
+
 /**
  * A view of Sessions. `view` is what the shared filter bar reads the tab as;
  * a tab without one has controls of its own and carries no filters across.
@@ -183,6 +186,8 @@ const TABS: SessionsTab[] = [
     surface: "usage",
     view: "requests",
   },
+  // The calls memory made to providers Otari does not run, over a window of its own.
+  { path: MEMORY_USAGE_PATH, label: "Memory providers", surface: "memory" },
 ]
 
 const hasValue = (value: DashboardSearch[string]) =>
