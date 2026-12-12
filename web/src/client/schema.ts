@@ -6223,6 +6223,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/organizations/me/usage/memory-providers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Organization Memory Provider Usage
+         * @description What memory providers Otari does not run were asked for the caller's organization.
+         *
+         *     One row per call Otari made to such a provider: recall, search, get, add, forget, confirm, flag and erase,
+         *     counted with its outcome and timed. A call is priced only where the deployment's operator set the provider a
+         *     rate, and only when the provider answered it; with no rate `cost` stays null rather than estimated. Otari's own
+         *     memory makes no such calls. With no dates, the last 30 days.
+         */
+        get: operations["organization-usage-organization_memory_provider_usage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/organizations/me/usage/series": {
         parameters: {
             query?: never;
@@ -18586,6 +18611,42 @@ export interface components {
          */
         MemoryCapability: "member_scope" | "feedback" | "history" | "search_filters" | "review" | "tombstones" | "consolidation";
         /**
+         * MemoryProviderCallCounts
+         * @description Calls to memory providers Otari does not run, counted, timed and, where a provider has a rate, priced.
+         */
+        MemoryProviderCallCounts: {
+            /** Calls */
+            calls: number;
+            /**
+             * Cost
+             * @description USD of the priced calls, at the rate in force when each was made; null where none was priced. Never estimated: a call with no rate adds nothing. Charged to the budgets of the key, member and workspace that made each call, except a key's exempt from budgets.
+             */
+            cost: number | null;
+            /**
+             * Failures
+             * @description Calls that reached no answer: unsupported, timeout, error, cancelled and over_budget.
+             */
+            failures: number;
+            /** Max Latency Ms */
+            max_latency_ms: number | null;
+            /** Mean Latency Ms */
+            mean_latency_ms: number | null;
+            /**
+             * Outcomes
+             * @description Calls by what came of them: ok, pending or held (a write the provider kept, will decide, or holds for review), not_found, unsupported (refused before it left), timeout, error, cancelled (the caller stopped waiting, as automatic recall does once its time is up), or over_budget (not made, since a budget that pays for it was used up).
+             */
+            outcomes: {
+                [key: string]: number;
+            };
+            /** Priced Calls */
+            priced_calls: number;
+            /**
+             * Unpriced Calls
+             * @description Calls the provider answered that had no rate to price them.
+             */
+            unpriced_calls: number;
+        };
+        /**
          * MemoryProviderCreate
          * @description Connect a memory provider. Its capabilities are asked of it, not declared here.
          */
@@ -18612,6 +18673,8 @@ export interface components {
             moves?: ("all" | "keep_existing") | null;
             /** Name */
             name: string;
+            /** @description What one call costs; null counts and times its calls without pricing them. */
+            pricing?: components["schemas"]["MemoryProviderPricing"] | null;
             /**
              * Routing Locality
              * @enum {string}
@@ -18699,6 +18762,47 @@ export interface components {
             workspaces_with_memory: number;
         };
         /**
+         * MemoryProviderOperationUsage
+         * @description One operation's calls to one provider.
+         */
+        MemoryProviderOperationUsage: {
+            /** Calls */
+            calls: number;
+            /**
+             * Cost
+             * @description USD of the priced calls, at the rate in force when each was made; null where none was priced. Never estimated: a call with no rate adds nothing. Charged to the budgets of the key, member and workspace that made each call, except a key's exempt from budgets.
+             */
+            cost: number | null;
+            /**
+             * Failures
+             * @description Calls that reached no answer: unsupported, timeout, error, cancelled and over_budget.
+             */
+            failures: number;
+            /** Max Latency Ms */
+            max_latency_ms: number | null;
+            /** Mean Latency Ms */
+            mean_latency_ms: number | null;
+            /**
+             * Operation
+             * @enum {string}
+             */
+            operation: "recall" | "search" | "get" | "add" | "forget" | "confirm" | "flag" | "erase";
+            /**
+             * Outcomes
+             * @description Calls by what came of them: ok, pending or held (a write the provider kept, will decide, or holds for review), not_found, unsupported (refused before it left), timeout, error, cancelled (the caller stopped waiting, as automatic recall does once its time is up), or over_budget (not made, since a budget that pays for it was used up).
+             */
+            outcomes: {
+                [key: string]: number;
+            };
+            /** Priced Calls */
+            priced_calls: number;
+            /**
+             * Unpriced Calls
+             * @description Calls the provider answered that had no rate to price them.
+             */
+            unpriced_calls: number;
+        };
+        /**
          * MemoryProviderOptionPublic
          * @description A provider a level may choose, and whether its organization's localities allow it.
          */
@@ -18720,6 +18824,27 @@ export interface components {
             routing_locality: ("local" | "private" | "cloud") | null;
             /** Type */
             type: string | null;
+        };
+        /**
+         * MemoryProviderPricing
+         * @description What one call to a provider costs, as its operator says: a price per call, and any operation priced apart.
+         *
+         *     Otari prices a call only where it has a rate, and only when the provider answered it. A provider with no
+         *     pricing has its calls counted and timed, never priced.
+         */
+        MemoryProviderPricing: {
+            /**
+             * Per Call
+             * @description USD for one call of any operation per_operation does not name; null prices none.
+             */
+            per_call?: number | null;
+            /**
+             * Per Operation
+             * @description USD for one call of each operation named, in place of per_call.
+             */
+            per_operation?: {
+                [key: string]: number;
+            };
         };
         /**
          * MemoryProviderPublic
@@ -18769,6 +18894,8 @@ export interface components {
              * @description Organizations that chose it.
              */
             organizations: number;
+            /** @description What one call costs, where the operator set a rate; null where calls are counted, not priced. */
+            pricing: components["schemas"]["MemoryProviderPricing"] | null;
             /**
              * Routing Locality
              * @description Where it keeps what it is given, as the operator declared it: local, private or cloud.
@@ -18887,8 +19014,75 @@ export interface components {
             moves?: ("all" | "keep_existing") | null;
             /** Name */
             name?: string | null;
+            /** @description Replace what one call costs; null removes the rate, so calls are no longer priced. */
+            pricing?: components["schemas"]["MemoryProviderPricing"] | null;
             /** Routing Locality */
             routing_locality?: ("local" | "private" | "cloud") | null;
+        };
+        /**
+         * MemoryProviderUsage
+         * @description What memory providers Otari does not run were asked in a window, for the workspaces the caller may read.
+         *
+         *     Otari's own memory makes no such calls: what it costs is its own model calls, on the usage rows.
+         */
+        MemoryProviderUsage: {
+            /** End Date */
+            end_date: string;
+            /**
+             * Providers
+             * @description Most called first.
+             */
+            providers: components["schemas"]["MemoryProviderUsageRow"][];
+            /** Start Date */
+            start_date: string;
+            totals: components["schemas"]["MemoryProviderCallCounts"];
+        };
+        /**
+         * MemoryProviderUsageRow
+         * @description One provider's calls, and each operation's.
+         */
+        MemoryProviderUsageRow: {
+            /** Calls */
+            calls: number;
+            /**
+             * Cost
+             * @description USD of the priced calls, at the rate in force when each was made; null where none was priced. Never estimated: a call with no rate adds nothing. Charged to the budgets of the key, member and workspace that made each call, except a key's exempt from budgets.
+             */
+            cost: number | null;
+            /**
+             * Failures
+             * @description Calls that reached no answer: unsupported, timeout, error, cancelled and over_budget.
+             */
+            failures: number;
+            /** Max Latency Ms */
+            max_latency_ms: number | null;
+            /** Mean Latency Ms */
+            mean_latency_ms: number | null;
+            /** Operations */
+            operations: components["schemas"]["MemoryProviderOperationUsage"][];
+            /**
+             * Outcomes
+             * @description Calls by what came of them: ok, pending or held (a write the provider kept, will decide, or holds for review), not_found, unsupported (refused before it left), timeout, error, cancelled (the caller stopped waiting, as automatic recall does once its time is up), or over_budget (not made, since a budget that pays for it was used up).
+             */
+            outcomes: {
+                [key: string]: number;
+            };
+            /** Priced Calls */
+            priced_calls: number;
+            /**
+             * Provider Id
+             * @description Null once the provider was removed; its name is kept.
+             */
+            provider_id: string | null;
+            /** Provider Name */
+            provider_name: string;
+            /** Provider Type */
+            provider_type: string;
+            /**
+             * Unpriced Calls
+             * @description Calls the provider answered that had no rate to price them.
+             */
+            unpriced_calls: number;
         };
         /**
          * MemoryProvidersPublic
@@ -38780,6 +38974,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UsageCount"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "organization-usage-organization_memory_provider_usage": {
+        parameters: {
+            query?: {
+                /** @description Return logs with timestamp >= start_date (ISO 8601 or Unix epoch seconds) */
+                start_date?: string | null;
+                /** @description Return logs with timestamp < end_date (ISO 8601 or Unix epoch seconds) */
+                end_date?: string | null;
+                /** @description Only usage recorded in this workspace. */
+                workspace_id?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryProviderUsage"];
                 };
             };
             /** @description Validation Error */

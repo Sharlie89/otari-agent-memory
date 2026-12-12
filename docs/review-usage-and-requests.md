@@ -73,6 +73,12 @@ them on the workspace Activity showed instead, or on all workspaces, and a
 **Workspace** control beside the title says which and changes it. Picking a
 workspace in the dashboard's switcher goes back to following it.
 
+Where the deployment offers agent memory, a **Memory providers** tab beside them
+has its own period control and none of these filters. It shows the calls memory
+made to providers Otari does not run: how many, what came of them, how long they
+took and, at a rate the operator set, what they cost. See
+[What calls to a provider cost](memory.md#what-calls-to-a-provider-cost).
+
 ## Find one request
 
 To find one request, open `/requests?request=<id>` with the `Otari-Request-ID`

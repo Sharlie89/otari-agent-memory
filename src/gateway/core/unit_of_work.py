@@ -182,6 +182,17 @@ async def create_log_unit_of_work() -> AsyncIterator[UnitOfWork]:
 
 
 @asynccontextmanager
+async def create_log_unit_of_work_with_session() -> AsyncIterator[tuple[AsyncSession, UnitOfWork]]:
+    """Yield a usage-log job's session beside its Unit of Work, on the metering pool.
+
+    For a metering job that also charges a budget, whose writes still take the session, in the same transaction
+    as the rows it records. Both are over the one session, as :func:`create_unit_of_work_with_session` is.
+    """
+    async with create_log_session() as session:
+        yield session, UnitOfWork(session)
+
+
+@asynccontextmanager
 async def create_unit_of_work_with_session() -> AsyncIterator[tuple[AsyncSession, UnitOfWork]]:
     """Yield a worker job's session beside its Unit of Work, on the request pool.
 
@@ -200,6 +211,7 @@ __all__ = [
     "UnitOfWork",
     "UnitOfWorkRolledBackError",
     "create_log_unit_of_work",
+    "create_log_unit_of_work_with_session",
     "create_unit_of_work",
     "create_unit_of_work_with_session",
     "session_for",

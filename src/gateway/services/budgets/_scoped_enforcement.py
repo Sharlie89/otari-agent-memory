@@ -131,7 +131,20 @@ async def _resolve_identities(
     """
     workspace_id = scope.workspace_id or await resolve_workspace_id(db, scope.api_key)
     owner = scope.api_key.user_id if scope.api_key is not None and scope.api_key.user_id else user_id
-    identity = identity_uuid(owner)
+    return await scope_ids_for(
+        db, workspace_id=workspace_id, owner=owner, api_key_id=None if scope.api_key is None else scope.api_key.id
+    )
+
+
+async def scope_ids_for(
+    db: AsyncSession, *, workspace_id: uuid.UUID, owner: str | None, api_key_id: str | None
+) -> ScopeIdSets:
+    """The scopes a charge to ``workspace_id`` bills to: it and its organization, ``owner``'s memberships in them,
+    and the key, where each is named.
+
+    ``owner`` is the billed user, whose membership rows are read where it names a tenancy identity.
+    """
+    identity = None if owner is None else identity_uuid(owner)
     workspace_member_id: uuid.UUID | None = None
     org_member_id: uuid.UUID | None = None
 
@@ -170,7 +183,7 @@ async def _resolve_identities(
         workspace_ids=(str(workspace_id),),
         organization_member_ids=() if org_member_id is None else (str(org_member_id),),
         workspace_member_ids=() if workspace_member_id is None else (str(workspace_member_id),),
-        api_key_ids=() if scope.api_key is None else (scope.api_key.id,),
+        api_key_ids=() if api_key_id is None else (api_key_id,),
     )
 
 
@@ -451,6 +464,7 @@ __all__ = [
     "reserve",
     "roll_and_list_applicable",
     "roll_ended_windows",
+    "scope_ids_for",
     "settle",
     "to_applicable_budget",
 ]

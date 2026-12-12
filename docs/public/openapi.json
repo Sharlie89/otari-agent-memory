@@ -17087,6 +17087,96 @@
         "title": "MemoryCapability",
         "type": "string"
       },
+      "MemoryProviderCallCounts": {
+        "description": "Calls to memory providers Otari does not run, counted, timed and, where a provider has a rate, priced.",
+        "properties": {
+          "calls": {
+            "title": "Calls",
+            "type": "integer"
+          },
+          "cost": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "USD of the priced calls, at the rate in force when each was made; null where none was priced. Never estimated: a call with no rate adds nothing. Charged to the budgets of the key, member and workspace that made each call, except a key's exempt from budgets.",
+            "title": "Cost"
+          },
+          "failures": {
+            "description": "Calls that reached no answer: unsupported, timeout, error, cancelled and over_budget.",
+            "title": "Failures",
+            "type": "integer"
+          },
+          "max_latency_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Latency Ms"
+          },
+          "mean_latency_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mean Latency Ms"
+          },
+          "outcomes": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "Calls by what came of them: ok, pending or held (a write the provider kept, will decide, or holds for review), not_found, unsupported (refused before it left), timeout, error, cancelled (the caller stopped waiting, as automatic recall does once its time is up), or over_budget (not made, since a budget that pays for it was used up).",
+            "propertyNames": {
+              "enum": [
+                "ok",
+                "pending",
+                "held",
+                "not_found",
+                "unsupported",
+                "timeout",
+                "error",
+                "cancelled",
+                "over_budget"
+              ]
+            },
+            "title": "Outcomes",
+            "type": "object"
+          },
+          "priced_calls": {
+            "title": "Priced Calls",
+            "type": "integer"
+          },
+          "unpriced_calls": {
+            "description": "Calls the provider answered that had no rate to price them.",
+            "title": "Unpriced Calls",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "calls",
+          "outcomes",
+          "failures",
+          "mean_latency_ms",
+          "max_latency_ms",
+          "cost",
+          "priced_calls",
+          "unpriced_calls"
+        ],
+        "title": "MemoryProviderCallCounts",
+        "type": "object"
+      },
       "MemoryProviderCreate": {
         "additionalProperties": false,
         "description": "Connect a memory provider. Its capabilities are asked of it, not declared here.",
@@ -17148,6 +17238,17 @@
             "minLength": 1,
             "title": "Name",
             "type": "string"
+          },
+          "pricing": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MemoryProviderPricing"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What one call costs; null counts and times its calls without pricing them."
           },
           "routing_locality": {
             "enum": [
@@ -17312,6 +17413,111 @@
         "title": "MemoryProviderMoveGroupPublic",
         "type": "object"
       },
+      "MemoryProviderOperationUsage": {
+        "description": "One operation's calls to one provider.",
+        "properties": {
+          "calls": {
+            "title": "Calls",
+            "type": "integer"
+          },
+          "cost": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "USD of the priced calls, at the rate in force when each was made; null where none was priced. Never estimated: a call with no rate adds nothing. Charged to the budgets of the key, member and workspace that made each call, except a key's exempt from budgets.",
+            "title": "Cost"
+          },
+          "failures": {
+            "description": "Calls that reached no answer: unsupported, timeout, error, cancelled and over_budget.",
+            "title": "Failures",
+            "type": "integer"
+          },
+          "max_latency_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Latency Ms"
+          },
+          "mean_latency_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mean Latency Ms"
+          },
+          "operation": {
+            "enum": [
+              "recall",
+              "search",
+              "get",
+              "add",
+              "forget",
+              "confirm",
+              "flag",
+              "erase"
+            ],
+            "title": "Operation",
+            "type": "string"
+          },
+          "outcomes": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "Calls by what came of them: ok, pending or held (a write the provider kept, will decide, or holds for review), not_found, unsupported (refused before it left), timeout, error, cancelled (the caller stopped waiting, as automatic recall does once its time is up), or over_budget (not made, since a budget that pays for it was used up).",
+            "propertyNames": {
+              "enum": [
+                "ok",
+                "pending",
+                "held",
+                "not_found",
+                "unsupported",
+                "timeout",
+                "error",
+                "cancelled",
+                "over_budget"
+              ]
+            },
+            "title": "Outcomes",
+            "type": "object"
+          },
+          "priced_calls": {
+            "title": "Priced Calls",
+            "type": "integer"
+          },
+          "unpriced_calls": {
+            "description": "Calls the provider answered that had no rate to price them.",
+            "title": "Unpriced Calls",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "calls",
+          "outcomes",
+          "failures",
+          "mean_latency_ms",
+          "max_latency_ms",
+          "cost",
+          "priced_calls",
+          "unpriced_calls",
+          "operation"
+        ],
+        "title": "MemoryProviderOperationUsage",
+        "type": "object"
+      },
       "MemoryProviderOptionPublic": {
         "description": "A provider a level may choose, and whether its organization's localities allow it.",
         "properties": {
@@ -17388,6 +17594,50 @@
           "allowed"
         ],
         "title": "MemoryProviderOptionPublic",
+        "type": "object"
+      },
+      "MemoryProviderPricing": {
+        "additionalProperties": false,
+        "description": "What one call to a provider costs, as its operator says: a price per call, and any operation priced apart.\n\nOtari prices a call only where it has a rate, and only when the provider answered it. A provider with no\npricing has its calls counted and timed, never priced.",
+        "properties": {
+          "per_call": {
+            "anyOf": [
+              {
+                "maximum": 100.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "USD for one call of any operation per_operation does not name; null prices none.",
+            "title": "Per Call"
+          },
+          "per_operation": {
+            "additionalProperties": {
+              "maximum": 100.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            "description": "USD for one call of each operation named, in place of per_call.",
+            "propertyNames": {
+              "enum": [
+                "recall",
+                "search",
+                "get",
+                "add",
+                "forget",
+                "confirm",
+                "flag",
+                "erase"
+              ]
+            },
+            "title": "Per Operation",
+            "type": "object"
+          }
+        },
+        "title": "MemoryProviderPricing",
         "type": "object"
       },
       "MemoryProviderPublic": {
@@ -17469,6 +17719,17 @@
             "title": "Organizations",
             "type": "integer"
           },
+          "pricing": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MemoryProviderPricing"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What one call costs, where the operator set a rate; null where calls are counted, not priced."
+          },
           "routing_locality": {
             "description": "Where it keeps what it is given, as the operator declared it: local, private or cloud.",
             "enum": [
@@ -17512,6 +17773,7 @@
           "is_default",
           "capabilities",
           "capabilities_checked_at",
+          "pricing",
           "organizations",
           "workspaces",
           "created_at",
@@ -17785,6 +18047,17 @@
             ],
             "title": "Name"
           },
+          "pricing": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MemoryProviderPricing"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Replace what one call costs; null removes the rate, so calls are no longer priced."
+          },
           "routing_locality": {
             "anyOf": [
               {
@@ -17803,6 +18076,160 @@
           }
         },
         "title": "MemoryProviderUpdate",
+        "type": "object"
+      },
+      "MemoryProviderUsage": {
+        "description": "What memory providers Otari does not run were asked in a window, for the workspaces the caller may read.\n\nOtari's own memory makes no such calls: what it costs is its own model calls, on the usage rows.",
+        "properties": {
+          "end_date": {
+            "title": "End Date",
+            "type": "string"
+          },
+          "providers": {
+            "description": "Most called first.",
+            "items": {
+              "$ref": "#/components/schemas/MemoryProviderUsageRow"
+            },
+            "title": "Providers",
+            "type": "array"
+          },
+          "start_date": {
+            "title": "Start Date",
+            "type": "string"
+          },
+          "totals": {
+            "$ref": "#/components/schemas/MemoryProviderCallCounts"
+          }
+        },
+        "required": [
+          "start_date",
+          "end_date",
+          "totals",
+          "providers"
+        ],
+        "title": "MemoryProviderUsage",
+        "type": "object"
+      },
+      "MemoryProviderUsageRow": {
+        "description": "One provider's calls, and each operation's.",
+        "properties": {
+          "calls": {
+            "title": "Calls",
+            "type": "integer"
+          },
+          "cost": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "USD of the priced calls, at the rate in force when each was made; null where none was priced. Never estimated: a call with no rate adds nothing. Charged to the budgets of the key, member and workspace that made each call, except a key's exempt from budgets.",
+            "title": "Cost"
+          },
+          "failures": {
+            "description": "Calls that reached no answer: unsupported, timeout, error, cancelled and over_budget.",
+            "title": "Failures",
+            "type": "integer"
+          },
+          "max_latency_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Latency Ms"
+          },
+          "mean_latency_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mean Latency Ms"
+          },
+          "operations": {
+            "items": {
+              "$ref": "#/components/schemas/MemoryProviderOperationUsage"
+            },
+            "title": "Operations",
+            "type": "array"
+          },
+          "outcomes": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "Calls by what came of them: ok, pending or held (a write the provider kept, will decide, or holds for review), not_found, unsupported (refused before it left), timeout, error, cancelled (the caller stopped waiting, as automatic recall does once its time is up), or over_budget (not made, since a budget that pays for it was used up).",
+            "propertyNames": {
+              "enum": [
+                "ok",
+                "pending",
+                "held",
+                "not_found",
+                "unsupported",
+                "timeout",
+                "error",
+                "cancelled",
+                "over_budget"
+              ]
+            },
+            "title": "Outcomes",
+            "type": "object"
+          },
+          "priced_calls": {
+            "title": "Priced Calls",
+            "type": "integer"
+          },
+          "provider_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null once the provider was removed; its name is kept.",
+            "title": "Provider Id"
+          },
+          "provider_name": {
+            "title": "Provider Name",
+            "type": "string"
+          },
+          "provider_type": {
+            "title": "Provider Type",
+            "type": "string"
+          },
+          "unpriced_calls": {
+            "description": "Calls the provider answered that had no rate to price them.",
+            "title": "Unpriced Calls",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "calls",
+          "outcomes",
+          "failures",
+          "mean_latency_ms",
+          "max_latency_ms",
+          "cost",
+          "priced_calls",
+          "unpriced_calls",
+          "provider_id",
+          "provider_name",
+          "provider_type",
+          "operations"
+        ],
+        "title": "MemoryProviderUsageRow",
         "type": "object"
       },
       "MemoryProvidersPublic": {
@@ -59096,6 +59523,105 @@
           }
         ],
         "summary": "Count Organization Usage",
+        "tags": [
+          "organization-usage"
+        ]
+      }
+    },
+    "/api/v1/organizations/me/usage/memory-providers": {
+      "get": {
+        "description": "What memory providers Otari does not run were asked for the caller's organization.\n\nOne row per call Otari made to such a provider: recall, search, get, add, forget, confirm, flag and erase,\ncounted with its outcome and timed. A call is priced only where the deployment's operator set the provider a\nrate, and only when the provider answered it; with no rate `cost` stays null rather than estimated. Otari's own\nmemory makes no such calls. With no dates, the last 30 days.",
+        "operationId": "organization-usage-organization_memory_provider_usage",
+        "parameters": [
+          {
+            "description": "Return logs with timestamp >= start_date (ISO 8601 or Unix epoch seconds)",
+            "in": "query",
+            "name": "start_date",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Return logs with timestamp >= start_date (ISO 8601 or Unix epoch seconds)",
+              "title": "Start Date"
+            }
+          },
+          {
+            "description": "Return logs with timestamp < end_date (ISO 8601 or Unix epoch seconds)",
+            "in": "query",
+            "name": "end_date",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Return logs with timestamp < end_date (ISO 8601 or Unix epoch seconds)",
+              "title": "End Date"
+            }
+          },
+          {
+            "description": "Only usage recorded in this workspace.",
+            "in": "query",
+            "name": "workspace_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only usage recorded in this workspace.",
+              "title": "Workspace Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryProviderUsage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Organization Memory Provider Usage",
         "tags": [
           "organization-usage"
         ]

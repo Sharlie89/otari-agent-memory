@@ -12,11 +12,13 @@ from typing import Annotated, Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from gateway.models.memory import (
+    MEMORY_PROVIDER_MAX_CALL_PRICE,
     MEMORY_PROVIDER_NAME_MAX_LENGTH,
     MEMORY_PROVIDER_TYPE_MAX_LENGTH,
     MemoryKind,
     MemoryProviderLocality,
     MemoryProviderMode,
+    MemoryProviderOperation,
     MemoryReviewReason,
     MemoryScope,
     MemoryTrust,
@@ -330,6 +332,26 @@ class MemoryProviderTypePublic(BaseModel):
     requires_api_key: bool
 
 
+CallPrice = Annotated[float, Field(ge=0, le=MEMORY_PROVIDER_MAX_CALL_PRICE, allow_inf_nan=False)]
+
+
+class MemoryProviderPricing(BaseModel):
+    """What one call to a provider costs, as its operator says: a price per call, and any operation priced apart.
+
+    Otari prices a call only where it has a rate, and only when the provider answered it. A provider with no
+    pricing has its calls counted and timed, never priced.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    per_call: CallPrice | None = Field(
+        default=None, description="USD for one call of any operation per_operation does not name; null prices none."
+    )
+    per_operation: dict[MemoryProviderOperation, CallPrice] = Field(
+        default_factory=dict, description="USD for one call of each operation named, in place of per_call."
+    )
+
+
 class MemoryProviderPublic(BaseModel):
     """A memory provider the deployment connected. Its key is never returned, only its last four characters."""
 
@@ -348,6 +370,9 @@ class MemoryProviderPublic(BaseModel):
     capabilities: list[MemoryCapability] = Field(description="What it declared it does beyond the basics.")
     capabilities_checked_at: datetime | None = Field(
         description="When it last answered with its capabilities; null while it never has, and its type's are assumed."
+    )
+    pricing: MemoryProviderPricing | None = Field(
+        description="What one call costs, where the operator set a rate; null where calls are counted, not priced."
     )
     organizations: int = Field(description="Organizations that chose it.")
     workspaces: int = Field(description="Workspaces that chose it.")
@@ -372,6 +397,9 @@ class MemoryProviderCreate(BaseModel):
     api_base: str | None = Field(default=None, max_length=1024)
     api_key: str | None = Field(default=None, min_length=1, max_length=4096)
     routing_locality: MemoryProviderLocality
+    pricing: MemoryProviderPricing | None = Field(
+        default=None, description="What one call costs; null counts and times its calls without pricing them."
+    )
     enabled: bool = True
     is_default: bool = Field(default=False, description="Make it what every inheriting organization uses.")
     moves: MemoryProviderMoves | None = Field(
@@ -400,6 +428,9 @@ class MemoryProviderUpdate(BaseModel):
     api_key: str | None = Field(default=None, min_length=1, max_length=4096)
     clear_api_key: bool | None = Field(default=None, description="Remove the stored key.")
     routing_locality: MemoryProviderLocality | None = None
+    pricing: MemoryProviderPricing | None = Field(
+        default=None, description="Replace what one call costs; null removes the rate, so calls are no longer priced."
+    )
     enabled: bool | None = None
     is_default: bool | None = None
     moves: MemoryProviderMoves | None = Field(

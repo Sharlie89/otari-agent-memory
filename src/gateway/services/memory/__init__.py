@@ -25,6 +25,14 @@ from gateway.services.memory._provider_types import (
     MemoryProviderTypes,
     ProviderSettingField,
 )
+from gateway.services.memory._provider_usage import (
+    MemoryBudgetExceededError,
+    MeteredMemoryBackend,
+    MeteredProvider,
+    ProviderCall,
+    ProviderCallMeter,
+    ProviderCallPricing,
+)
 from gateway.services.memory._recall_vectors import RecallVectors
 from gateway.services.memory._service import (
     EntryWithHistory,
@@ -66,6 +74,13 @@ __all__ = [
     "MemoryProviderTypes",
     "OrganizationProviderChoice",
     "ProviderSettingField",
+    "MemoryBudgetExceededError",
+    "MeteredMemoryBackend",
+    "MeteredProvider",
+    "ProviderCall",
+    "ProviderCallCost",
+    "ProviderCallMeter",
+    "ProviderCallPricing",
     "SelectedMemoryProvider",
     "StoredProvider",
     "SwitchGate",

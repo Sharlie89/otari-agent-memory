@@ -6,11 +6,19 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 from gateway.core.metered_pricing import quantize_cost
+from gateway.core.sql import WorkspaceIds
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.usage_and_telemetry_exceptions import UsageSeriesTooLongError
-from gateway.repositories.usage_and_telemetry import ServedTraffic, UsageFilters, UsageLogRepository, UsageScope
+from gateway.repositories.usage_and_telemetry import (
+    MemoryProviderCallRepository,
+    ServedTraffic,
+    UsageFilters,
+    UsageLogRepository,
+    UsageScope,
+)
 from gateway.schemas.usage_and_telemetry import (
     Bucket,
+    MemoryProviderUsage,
     RequestSettlement,
     SeriesGroupBy,
     SummaryDimension,
@@ -23,6 +31,7 @@ from gateway.schemas.usage_and_telemetry import (
 )
 from gateway.services.api_keys import ApiKeyService
 from gateway.services.organizations import UserAccess
+from gateway.services.usage_and_telemetry._memory_provider_usage import provider_usage_report
 from gateway.services.usage_and_telemetry._model_groups import grouped_models
 from gateway.services.usage_and_telemetry._speed import (
     SPEED_SAMPLE_CAP,
@@ -82,12 +91,19 @@ class UsageService:
     """
 
     def __init__(
-        self, uow: UnitOfWork, usage_logs: UsageLogRepository, *, keys: ApiKeyService, users: UserAccess
+        self,
+        uow: UnitOfWork,
+        usage_logs: UsageLogRepository,
+        *,
+        keys: ApiKeyService,
+        users: UserAccess,
+        memory_provider_calls: MemoryProviderCallRepository,
     ) -> None:
         self._uow = uow
         self._usage_logs = usage_logs
         self._keys = keys
         self._users = users
+        self._memory_provider_calls = memory_provider_calls
 
     async def reassign_owner(self, user_ids: Collection[str], to_user_id: str) -> None:
         """Move these users' usage onto ``to_user_id``, clearing the caller-supplied fields that could name a person."""
@@ -172,6 +188,15 @@ class UsageService:
             total_tokens=rows.total_tokens,
             row_count=rows.row_count,
         )
+
+    async def memory_providers(
+        self, workspaces: WorkspaceIds, *, start_date: datetime | None, end_date: datetime | None
+    ) -> MemoryProviderUsage:
+        """What memory providers Otari does not run were asked in these workspaces, in a bounded window."""
+        start, end = resolve_window(start_date, end_date)
+        async with self._uow:
+            groups = await self._memory_provider_calls.groups(workspaces, since=start, until=end)
+        return provider_usage_report(groups, start=start, end=end)
 
     async def cost_and_requests(self, filters: UsageFilters, scope: UsageScope) -> tuple[float, int]:
         """The spend and the request count over the matching rows, counting requests as every summary does."""

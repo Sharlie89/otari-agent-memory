@@ -28,6 +28,7 @@ from gateway.ports.memory_backend_port import (
     FeedbackReceipt,
     MemoryBackend,
     MemoryBackendError,
+    MemoryBackendTimeoutError,
     MemoryCapability,
     MemoryCapabilityError,
     MemoryContext,
@@ -148,7 +149,7 @@ class ExternalMemoryBackend(MemoryBackend):
                 raise MemoryBackendError(f"The {self.name} memory backend does not support this call") from None
         except TimeoutError:
             logger.warning("Memory backend %s timed out", self.name)
-            raise MemoryBackendError(f"The {self.name} memory backend did not answer in time") from None
+            raise MemoryBackendTimeoutError(f"The {self.name} memory backend did not answer in time") from None
         except AnyMemoryError as exc:
             logger.warning("Memory backend %s failed: %s", self.name, exc)
             raise MemoryBackendError(f"The {self.name} memory backend could not answer") from None

@@ -1,5 +1,9 @@
 """Data access for usage rows."""
 
+from gateway.repositories.usage_and_telemetry.memory_provider_call_repository import (
+    MemoryProviderCallRepository,
+    ProviderCallGroup,
+)
 from gateway.repositories.usage_and_telemetry.usage_log_repository import (
     RequestRows,
     ServedTraffic,
@@ -13,6 +17,8 @@ from gateway.repositories.usage_and_telemetry.usage_log_repository import (
 )
 
 __all__ = [
+    "MemoryProviderCallRepository",
+    "ProviderCallGroup",
     "RequestRows",
     "ServedTraffic",
     "SpeedSample",

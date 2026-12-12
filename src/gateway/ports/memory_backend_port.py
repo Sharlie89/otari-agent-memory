@@ -55,6 +55,10 @@ class MemoryBackendError(Exception):
     """The backend could not answer: unreachable, too slow, or it refused the call."""
 
 
+class MemoryBackendTimeoutError(MemoryBackendError):
+    """The backend did not answer within the time Otari gives a call."""
+
+
 class MemoryCapabilityError(MemoryBackendError):
     """The call needs a capability the backend did not declare."""
 
@@ -87,6 +91,8 @@ class MemoryContext:
     """Whether the workspace scope is on: off, a backend serves and keeps the member's own items only."""
     settings: Mapping[str, object] = field(default_factory=dict)
     """The backend's own settings as the workspace chose them, for what only this backend understands."""
+    budget_exempt: bool = False
+    """Whether the caller's key is exempt from budgets, so what its calls cost is recorded and not charged."""
 
 
 @dataclass(frozen=True)
@@ -250,6 +256,7 @@ __all__ = [
     "FeedbackReceipt",
     "MemoryBackend",
     "MemoryBackendError",
+    "MemoryBackendTimeoutError",
     "MemoryCapability",
     "MemoryCapabilityError",
     "MemoryContext",
