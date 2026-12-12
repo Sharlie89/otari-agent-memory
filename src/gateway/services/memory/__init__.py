@@ -31,6 +31,7 @@ from gateway.services.memory._store import (
     Provenance,
     RankCandidate,
 )
+from gateway.services.memory._tools import MemoryTools, ToolOutcome
 from gateway.services.memory._worker import MemoryConsolidator
 
 __all__ = [
@@ -48,6 +49,7 @@ __all__ = [
     "MemoryMeter",
     "MemoryModels",
     "MemoryService",
+    "MemoryTools",
     "ModelUse",
     "OpenedEntry",
     "OpenedProposal",
@@ -60,6 +62,7 @@ __all__ = [
     "SignalReceipt",
     "Swept",
     "SwitchChange",
+    "ToolOutcome",
     "WorkspaceKeys",
     "WorkspaceManagers",
     "WorkspaceMemory",

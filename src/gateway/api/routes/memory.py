@@ -1,25 +1,40 @@
-"""Agent memory's management API, a core feature switched by ``memory_enabled``.
+"""Agent memory over MCP, and its management API, a core feature switched by ``memory_enabled``.
 
-Listed in ``CORE_FEATURES`` as ``FEATURE`` below. A workspace's managers turn its memory on and off, review what
-waits for them and erase it; an organization's owners and admins turn it on or off for every workspace of it. The
-feature also runs the consolidator, which decides what each proposal does to memory.
+Listed in ``CORE_FEATURES`` as ``FEATURE`` below. ``POST /memory/mcp`` speaks
+MCP's Streamable HTTP transport, stateless and with JSON responses only: each
+request is one JSON-RPC message, and a tool call is answered in the response to
+the POST that made it. There is no server-to-client stream, so ``GET`` is
+refused, as the transport allows.
+
+The caller's workspace and member come from its API key (``get_memory_caller``),
+never from a tool argument, and every result is returned as data with its
+provenance and trust level, for the agent to weigh rather than obey.
+
+A workspace's managers turn its memory on and off, review what waits for them and erase it; an organization's
+owners and admins turn it on or off for every workspace of it. The feature also runs the consolidator, which decides
+what each proposal does to memory.
 """
 
 import functools
+import json
 import uuid
-from typing import Annotated
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Request, Response, status
+from fastapi.responses import JSONResponse
 
 from gateway.api.deps import (
     CurrentIdentity,
+    MemoryCallerDep,
     MemoryServiceDep,
     build_hosted_provider_service,
     build_memory_service,
     get_config,
     memory_keys_for,
+    verify_api_key,
     verify_master_key,
 )
+from gateway.api.key_scopes import key_scope
 from gateway.core.config import GatewayConfig
 from gateway.core.feature import CoreFeature
 from gateway.core.surface import Surface
@@ -34,7 +49,114 @@ from gateway.schemas.memory import (
     WorkspaceMemoryPublic,
     WorkspaceMemoryUpdate,
 )
-from gateway.services.memory import HeldProposal, MemoryConsolidator, SwitchChange, WorkspaceMemory
+from gateway.services.memory import (
+    HeldProposal,
+    MemoryCaller,
+    MemoryConsolidator,
+    MemoryService,
+    MemoryTools,
+    SwitchChange,
+    ToolOutcome,
+    WorkspaceMemory,
+)
+from gateway.types.key_scope import KeyScope
+from gateway.version import __version__
+
+# Agents reach memory with an API key, and its workspace and member are the ones that key names.
+router = APIRouter(prefix="/memory", tags=["memory"], dependencies=[Depends(verify_api_key)])
+
+MAX_BODY_BYTES = 64 * 1024
+LATEST_PROTOCOL_VERSION = "2025-11-25"
+SUPPORTED_PROTOCOL_VERSIONS = frozenset({"2025-03-26", "2025-06-18", LATEST_PROTOCOL_VERSION})
+
+_PARSE_ERROR = -32700
+_INVALID_REQUEST = -32600
+_METHOD_NOT_FOUND = -32601
+_INVALID_PARAMS = -32602
+
+
+def _rpc_result(message_id: object, result: dict[str, Any]) -> JSONResponse:
+    return JSONResponse({"jsonrpc": "2.0", "id": message_id, "result": result})
+
+
+def _rpc_error(message_id: object, code: int, message: str) -> JSONResponse:
+    return JSONResponse({"jsonrpc": "2.0", "id": message_id, "error": {"code": code, "message": message}})
+
+
+def _tool_result(outcome: ToolOutcome) -> dict[str, Any]:
+    if outcome.error is not None:
+        return {"content": [{"type": "text", "text": outcome.error}], "isError": True}
+    return {"content": [{"type": "text", "text": outcome.text}], "structuredContent": outcome.data, "isError": False}
+
+
+async def _call_tool(service: MemoryService, caller: MemoryCaller, params: object) -> dict[str, Any] | None:
+    """The tool's result, or None when the call names no tool this server has."""
+    if not isinstance(params, dict) or not isinstance(params.get("name"), str):
+        return None
+    outcome = await MemoryTools(service).call(caller, params["name"], params.get("arguments"))
+    return _tool_result(outcome) if outcome is not None else None
+
+
+@router.post(
+    "/mcp",
+    responses={
+        202: {"description": "A notification, which has no response."},
+        403: {"description": "The key names no member of its workspace."},
+        413: {"description": "The message exceeds 64 KiB."},
+        415: {"description": "Only application/json is accepted."},
+    },
+    # Searching and reading take memory:read; the tools that change memory take memory:write as well.
+    openapi_extra=key_scope(KeyScope.MEMORY_READ),
+)
+async def memory_mcp(request: Request, service: MemoryServiceDep, caller: MemoryCallerDep) -> Response:
+    """Answer one MCP JSON-RPC message: initialize, ping, tools/list or tools/call."""
+    if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+        return Response(status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE)
+    body = await request.body()
+    if len(body) > MAX_BODY_BYTES:
+        return Response(status_code=status.HTTP_413_CONTENT_TOO_LARGE)
+    try:
+        message = json.loads(body)
+    except ValueError:
+        return _rpc_error(None, _PARSE_ERROR, "Parse error")
+    if not isinstance(message, dict) or message.get("jsonrpc") != "2.0" or not isinstance(message.get("method"), str):
+        return _rpc_error(None, _INVALID_REQUEST, "Send one JSON-RPC 2.0 message; batches are not supported.")
+    if "id" not in message:
+        return Response(status_code=status.HTTP_202_ACCEPTED)
+    message_id, method, params = message["id"], message["method"], message.get("params")
+    if method == "initialize":
+        requested = params.get("protocolVersion") if isinstance(params, dict) else None
+        return _rpc_result(
+            message_id,
+            {
+                "protocolVersion": requested if requested in SUPPORTED_PROTOCOL_VERSIONS else LATEST_PROTOCOL_VERSION,
+                "capabilities": {"tools": {"listChanged": False}},
+                "serverInfo": {"name": "otari-memory", "version": __version__},
+                "instructions": MemoryTools.instructions,
+            },
+        )
+    if method == "ping":
+        return _rpc_result(message_id, {})
+    if method == "tools/list":
+        return _rpc_result(message_id, {"tools": MemoryTools.mcp_definitions()})
+    if method == "tools/call":
+        result = await _call_tool(service, caller, params)
+        if result is None:
+            return _rpc_error(message_id, _INVALID_PARAMS, "Unknown tool.")
+        return _rpc_result(message_id, result)
+    return _rpc_error(message_id, _METHOD_NOT_FOUND, "Method not found.")
+
+
+@router.get(
+    "/mcp",
+    status_code=status.HTTP_405_METHOD_NOT_ALLOWED,
+    responses={405: {"description": "No stream."}},
+    openapi_extra=key_scope(KeyScope.MEMORY_READ),
+)
+async def memory_mcp_stream() -> Response:
+    """No server-to-client stream: every answer comes back on the POST that asked."""
+    return Response(status_code=status.HTTP_405_METHOD_NOT_ALLOWED, headers={"Allow": "POST"})
+
 
 # The dashboard's and the operator's: a workspace's managers turn memory on and off, review what waits for them,
 # and erase it.
@@ -238,6 +360,6 @@ FEATURE = CoreFeature(
     # Published while the deployment offers memory, so the dashboard shows its switches only then.
     surface=Surface("memory"),
     enabled=lambda config: config.memory_enabled,
-    routers=lambda config: (workspace_router, organization_router),
+    routers=lambda config: (router, workspace_router, organization_router),
     worker=_consolidate,
 )

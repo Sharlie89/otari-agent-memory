@@ -6994,7 +6994,7 @@
             "title": "Reject User Mismatch"
           },
           "scopes": {
-            "description": "The endpoint groups the key may reach. Omitted, the key gets 'inference:run', 'web:search', 'web:fetch', 'code:execute', 'mcp:read' and 'mcp:execute': it calls models and tools and lists MCP servers, and nothing else. The end-users scopes are a service key's alone.",
+            "description": "The endpoint groups the key may reach. Omitted, the key gets 'inference:run', 'web:search', 'web:fetch', 'code:execute', 'mcp:read', 'mcp:execute', 'memory:read' and 'memory:write': it calls models and tools, lists MCP servers and uses its workspace's memory, and nothing else. The end-users scopes are a service key's alone.",
             "items": {
               "$ref": "#/components/schemas/KeyScope"
             },
@@ -7372,7 +7372,7 @@
             "title": "Reject User Mismatch"
           },
           "scopes": {
-            "description": "The endpoint groups the key may reach. Omitted, the key gets 'inference:run', 'web:search', 'web:fetch', 'code:execute', 'mcp:read' and 'mcp:execute': it calls models and tools and lists MCP servers, and nothing else. The end-users scopes are a service key's alone.",
+            "description": "The endpoint groups the key may reach. Omitted, the key gets 'inference:run', 'web:search', 'web:fetch', 'code:execute', 'mcp:read', 'mcp:execute', 'memory:read' and 'memory:write': it calls models and tools, lists MCP servers and uses its workspace's memory, and nothing else. The end-users scopes are a service key's alone.",
             "items": {
               "$ref": "#/components/schemas/KeyScope"
             },
@@ -14725,6 +14725,8 @@
           "code:execute",
           "mcp:read",
           "mcp:execute",
+          "memory:read",
+          "memory:write",
           "telemetry:write",
           "agents:write",
           "usage:read",
@@ -47687,6 +47689,78 @@
         ],
         "x-otari-key-scopes": [
           "mcp:read"
+        ]
+      }
+    },
+    "/api/v1/memory/mcp": {
+      "get": {
+        "description": "No server-to-client stream: every answer comes back on the POST that asked.",
+        "operationId": "memory-memory_mcp_stream",
+        "responses": {
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "No stream."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Memory Mcp Stream",
+        "tags": [
+          "memory"
+        ],
+        "x-otari-key-scopes": [
+          "memory:read"
+        ]
+      },
+      "post": {
+        "description": "Answer one MCP JSON-RPC message: initialize, ping, tools/list or tools/call.",
+        "operationId": "memory-memory_mcp",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "202": {
+            "description": "A notification, which has no response."
+          },
+          "403": {
+            "description": "The key names no member of its workspace."
+          },
+          "413": {
+            "description": "The message exceeds 64 KiB."
+          },
+          "415": {
+            "description": "Only application/json is accepted."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Memory Mcp",
+        "tags": [
+          "memory"
+        ],
+        "x-otari-key-scopes": [
+          "memory:read"
         ]
       }
     },

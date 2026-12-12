@@ -94,11 +94,14 @@ from gateway.api.deps.invitations import (
     get_invitations,
 )
 from gateway.api.deps.memory import (
+    MemoryCallerDep,
     MemoryServiceDep,
     build_memory_service,
+    get_memory_caller,
     get_memory_keys,
     get_memory_service,
     get_recall_vectors,
+    memory_caller_for,
     memory_keys_for,
 )
 from gateway.api.deps.organizations import (
@@ -1161,11 +1164,14 @@ def get_feedback_service() -> FeedbackService:
 
 
 __all__ = [
+    "MemoryCallerDep",
     "MemoryServiceDep",
     "build_memory_service",
+    "get_memory_caller",
     "get_memory_keys",
     "get_memory_service",
     "get_recall_vectors",
+    "memory_caller_for",
     "memory_keys_for",
     "VideoJobServiceDep",
     "AUTH_FAILURES",

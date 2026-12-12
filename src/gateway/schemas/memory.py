@@ -1,11 +1,135 @@
-"""The shapes of agent memory's management API: a workspace's and an organization's switches, and the review queue."""
+"""Agent memory's shapes: its MCP tools' arguments and results, and its management API.
+
+Every tool argument is validated here before a service is called, with unknown
+fields refused, so a tool call can only carry what the tool reads. No argument
+names a workspace or a member: those come from the caller's key.
+"""
 
 import uuid
-from datetime import datetime
+from datetime import UTC, date, datetime
+from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from gateway.models.memory import MemoryKind, MemoryReviewReason, MemoryTrust, MemoryWritePolicy
+from gateway.models.memory import (
+    MemoryKind,
+    MemoryReviewReason,
+    MemoryScope,
+    MemoryStatus,
+    MemoryTrust,
+    MemoryWritePolicy,
+)
+
+QUERY_MAX_LENGTH = 2_000
+# The schema's own bound; the service holds a proposal to ``memory_entry_max_length``.
+PROPOSAL_MAX_LENGTH = 16_000
+
+
+class _Arguments(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class SearchArguments(_Arguments):
+    query: str = Field(
+        min_length=1,
+        max_length=QUERY_MAX_LENGTH,
+        description="What to look for, in plain words. Exact names (a function, a file path, a ticket) match as "
+        "written.",
+    )
+    limit: int = Field(default=5, ge=1, le=10, description="Most results to return.")
+    kind: MemoryKind | Annotated[list[MemoryKind], Field(min_length=1, max_length=3)] | None = Field(
+        default=None, description="Only entries of this kind, or of these kinds: fact, decision, procedure."
+    )
+    since: datetime | None = Field(
+        default=None,
+        description="Only entries recorded at or after this time, ISO 8601 (2026-01-31 or 2026-01-31T09:00:00Z); "
+        "without a zone, UTC. An updated entry counts from its update.",
+    )
+    until: datetime | None = Field(default=None, description="Only entries recorded at or before this time, as since.")
+
+    @field_validator("since", "until")
+    @classmethod
+    def _in_utc(cls, value: datetime | None) -> datetime | None:
+        return value.replace(tzinfo=UTC) if value is not None and value.tzinfo is None else value
+
+    @model_validator(mode="after")
+    def _window_in_order(self) -> Self:
+        if self.since is not None and self.until is not None and self.since > self.until:
+            raise ValueError("since must not be after until")
+        return self
+
+    @property
+    def kinds(self) -> list[MemoryKind] | None:
+        """The kinds asked for, as a list; None for every kind."""
+        if self.kind is None:
+            return None
+        return list(dict.fromkeys(self.kind)) if isinstance(self.kind, list) else [self.kind]
+
+
+class EntryArguments(_Arguments):
+    id: uuid.UUID = Field(description="The entry's id, as a search returned it.")
+
+
+class ProposeArguments(_Arguments):
+    text: str = Field(
+        min_length=1,
+        max_length=PROPOSAL_MAX_LENGTH,
+        description=(
+            "One fact, decision or procedure, stated so it is useful on its own to another agent later. Write dates "
+            "as absolute dates, e.g. 'yesterday (2026-11-26)', never relative words alone."
+        ),
+    )
+    kind: MemoryKind = Field(description="fact, decision or procedure.")
+    scope: MemoryScope = Field(
+        default="workspace",
+        description="workspace shares it with every member's agents; member keeps it for this member's agents only.",
+    )
+    from_external_source: bool = Field(
+        default=False,
+        description="True when it rests on a web page, a fetched file or a third-party tool rather than your own work.",
+    )
+
+
+class FlagArguments(EntryArguments):
+    reason: Literal["wrong", "stale", "duplicate", "unsafe"] = Field(description="Why the entry should not be trusted.")
+
+
+class RecalledEntry(BaseModel):
+    """One entry as a tool returns it: what it says, and where it came from."""
+
+    id: uuid.UUID
+    text: str
+    kind: MemoryKind
+    scope: MemoryScope
+    trust: MemoryTrust
+    confidence: float
+    version: int
+    created_at: datetime
+    # The UTC date its evidence was observed, against which relative words in ``text`` read.
+    observed_on: date
+    relevance: float | None = None
+
+
+class EntryWithVersions(BaseModel):
+    entry: RecalledEntry
+    versions: list[RecalledEntry]
+
+
+class ProposalAccepted(BaseModel):
+    proposal_id: uuid.UUID
+    state: Literal["pending"] = "pending"
+    note: str = "Proposed. It becomes memory once the consolidator decides on it."
+
+
+class SignalRecorded(BaseModel):
+    id: uuid.UUID
+    confidence: float
+    status: MemoryStatus
+
+
+class Forgotten(BaseModel):
+    id: uuid.UUID
+    versions_deleted: int
 
 
 class WorkspaceMemoryPublic(BaseModel):

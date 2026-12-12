@@ -7,8 +7,10 @@ from typing import Any, Self, cast
 
 import numpy as np
 import pytest
+from pydantic import ValidationError
 
 from gateway.core.unit_of_work import UnitOfWork
+from gateway.schemas.memory import SearchArguments
 from gateway.services.memory import RankCandidate, RecallVectors, _ranking
 from gateway.services.memory._lexical import (
     FUSED_MAX,
@@ -303,3 +305,40 @@ def test_held_terms_expire_and_the_least_recently_used_workspace_goes_first() ->
     now[0] = 16
     assert terms_held.missing(other, [C]) == [C], "expired"
     assert len(terms_held) == 0
+
+
+# -- memory_search's filters ------------------------------------------------------------
+
+
+def test_search_takes_one_kind_or_several_and_a_window_read_as_utc() -> None:
+    one = SearchArguments.model_validate({"query": "q", "kind": "fact"})
+    several = SearchArguments.model_validate(
+        {
+            "query": "q",
+            "kind": ["procedure", "fact", "fact"],
+            "since": "2026-01-31",
+            "until": "2026-02-01T10:00:00+02:00",
+        }
+    )
+
+    assert one.kinds == ["fact"]
+    assert several.kinds == ["procedure", "fact"]
+    assert several.since is not None and several.since.utcoffset() is not None
+    assert several.since.isoformat() == "2026-01-31T00:00:00+00:00"
+    assert SearchArguments.model_validate({"query": "q"}).kinds is None
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"query": "q", "kind": []},
+        {"query": "q", "kind": "lesson"},
+        {"query": "q", "since": "2026-02-02", "until": "2026-02-01"},
+        {"query": "q", "since": "yesterday"},
+        {"query": "q", "tag": "billing"},
+    ],
+    ids=["no-kind", "unknown-kind", "window-backwards", "not-a-time", "unknown-field"],
+)
+def test_search_refuses_a_filter_it_cannot_apply(arguments: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        SearchArguments.model_validate(arguments)

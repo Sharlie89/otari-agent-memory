@@ -1,23 +1,30 @@
-"""How a request reaches agent memory: its service, built on the request's Unit of Work."""
+"""How a request reaches agent memory: its service, and the member its API key speaks for."""
 
 from datetime import timedelta
 from typing import Annotated
 
-from fastapi import Depends, Request
+from fastapi import Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.api.deps._base import ContainerDep, get_config, get_container, get_unit_of_work
+from gateway.api.deps.auth import verify_api_key
+from gateway.api.deps.traces import _person, is_workspace_member
 from gateway.container import Container
 from gateway.core.config import GatewayConfig
 from gateway.core.database import get_db
 from gateway.core.unit_of_work import UnitOfWork
+from gateway.exceptions.memory_exceptions import NOT_A_MEMBER
+from gateway.models.api_keys import APIKey
+from gateway.models.tenancy import MANAGEMENT_ROLES
 from gateway.ports.content_key_port import ContentKeyPort
 from gateway.ports.model_provider_port import ModelProviderPort
 from gateway.repositories.memory import MemoryRepositories
-from gateway.services.memory import MemoryModels, MemoryService, RecallVectors, WorkspaceKeys
+from gateway.repositories.tenancy import OrganizationMemberRepository, WorkspaceMemberRepository, WorkspaceRepository
+from gateway.services.memory import MemoryCaller, MemoryModels, MemoryService, RecallVectors, WorkspaceKeys
 from gateway.services.tenancy import ManagerChecks, OrganizationService
 from gateway.services.tenancy.organization_guardrail_service import MemoryMandates
 from gateway.services.usage_and_telemetry import MemoryUsageMeter
+from gateway.types.key_scope import KeyScope
 
 
 def memory_keys_for(config: GatewayConfig, keys: ContentKeyPort | None) -> WorkspaceKeys:
@@ -88,4 +95,57 @@ def get_memory_service(
     return build_memory_service(uow, config, keys, container, db, recall_vectors=recall_vectors)
 
 
+async def memory_caller_for(
+    db: AsyncSession, api_key: APIKey, *, session_id: str | None = None, model: str | None = None
+) -> MemoryCaller | None:
+    """The member a key speaks for, in the key's own workspace; None for a key that names no active member.
+
+    A service key, or a billing user no person stands behind, names none. Memory never takes the workspace
+    or the member from a request body.
+    """
+    workspace = await WorkspaceRepository(db).get(api_key.workspace_id)
+    person = _person(api_key.user_id)
+    if (
+        workspace is None
+        or person is None
+        or not await is_workspace_member(db, api_key.workspace_id, api_key.user_id, workspace)
+    ):
+        return None
+    membership = await OrganizationMemberRepository(db).get_active_by_organization_and_user(
+        workspace.organization_id, person
+    )
+    seat = await WorkspaceMemberRepository(db).get_by_workspace_and_user(api_key.workspace_id, person)
+    organization_manager = membership is not None and membership.role in MANAGEMENT_ROLES
+    workspace_role = seat.role if seat is not None and seat.status == "active" else None
+    return MemoryCaller(
+        workspace_id=api_key.workspace_id,
+        member_id=person,
+        is_manager=organization_manager or workspace_role in MANAGEMENT_ROLES,
+        # A workspace viewer recalls what the workspace knows and writes nothing to it.
+        can_write=organization_manager or workspace_role != "viewer",
+        key_may_write=KeyScope.MEMORY_WRITE in api_key.scopes,
+        api_key_id=api_key.id,
+        session_id=session_id[:255] if session_id else None,
+        model=model[:255] if model else None,
+    )
+
+
+async def get_memory_caller(
+    request: Request,
+    api_key: Annotated[APIKey, Depends(verify_api_key)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> MemoryCaller:
+    """The member a key speaks for on the MCP endpoint.
+
+    Raises:
+        HTTPException: 403 when the key names no active member of its workspace.
+    """
+    session_id = request.headers.get("Otari-Session-Id") or request.headers.get("Mcp-Session-Id")
+    caller = await memory_caller_for(db, api_key, session_id=session_id)
+    if caller is None:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=NOT_A_MEMBER)
+    return caller
+
+
 MemoryServiceDep = Annotated[MemoryService, Depends(get_memory_service)]
+MemoryCallerDep = Annotated[MemoryCaller, Depends(get_memory_caller)]
