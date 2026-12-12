@@ -327,6 +327,13 @@ class MemoryWorkspaceSettings(Base):
     __table_args__ = (
         CheckConstraint(_one_of("write_policy", MEMORY_WRITE_POLICIES), name="check_memory_settings_write_policy"),
         CheckConstraint("retention_days IS NULL OR retention_days > 0", name="check_memory_settings_retention"),
+        CheckConstraint("recall_min_similarity BETWEEN 0.3 AND 0.99", name="check_memory_settings_recall_similarity"),
+        CheckConstraint("recall_max_entries BETWEEN 1 AND 5", name="check_memory_settings_recall_entries"),
+        CheckConstraint("recall_min_relevance BETWEEN 0.05 AND 0.99", name="check_memory_settings_recall_relevance"),
+        CheckConstraint(
+            "recall_rerank_skip_similarity IS NULL OR recall_rerank_skip_similarity BETWEEN 0.3 AND 0.99",
+            name="check_memory_settings_rerank_skip",
+        ),
         CheckConstraint("tombstone_days BETWEEN 1 AND 3650", name="check_memory_settings_tombstone_days"),
     )
 
@@ -342,11 +349,24 @@ class MemoryWorkspaceSettings(Base):
     # Member entries come with ``enabled``; the shared workspace memory is a second switch.
     workspace_scope_enabled: Mapped[bool] = mapped_column(default=False, server_default=false())
     write_policy: Mapped[MemoryWritePolicy] = mapped_column(String(16), default="review", server_default="review")
+    # Offer memory's tools to every request a member sends through the gateway, not only to one that asks.
+    offer_to_every_request: Mapped[bool] = mapped_column(default=False, server_default=false())
     # Leave entries whose evidence came from outside (a web page, a fetched file, a third-party tool) out of what a
-    # member searches and recalls.
+    # member searches and what automatic recall hands over.
     hide_external: Mapped[bool] = mapped_column(default=False, server_default=false())
     # Null keeps the deployment's ``memory_retention_days``.
     retention_days: Mapped[int | None] = mapped_column()
+    # Search memory for each request's newest user turn and hand the model what is alike enough, with no tool call.
+    auto_recall: Mapped[bool] = mapped_column(default=False, server_default=false())
+    recall_min_similarity: Mapped[float] = mapped_column(default=0.65, server_default="0.65")
+    recall_max_entries: Mapped[int] = mapped_column(default=3, server_default="3")
+    # Have the deployment's rerank model score the entries most alike to the turn, and hand over only those that
+    # reach ``recall_min_relevance``; the similarity floor then no longer applies.
+    recall_rerank: Mapped[bool] = mapped_column(default=False, server_default=false())
+    recall_min_relevance: Mapped[float] = mapped_column(default=0.8, server_default="0.8")
+    # Where the most alike entry is at least this alike, hand over by similarity without the rerank model's call.
+    # Null checks every turn.
+    recall_rerank_skip_similarity: Mapped[float | None] = mapped_column()
     # Days a forgotten entry's tombstone keeps the same fact from coming back unreviewed.
     tombstone_days: Mapped[int] = mapped_column(default=90, server_default="90")
     updated_at: Mapped[datetime] = mapped_column(

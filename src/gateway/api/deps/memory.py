@@ -1,6 +1,7 @@
-"""How a request reaches agent memory: its service, and the member its API key speaks for."""
+"""How a request reaches agent memory: its service, its caller, and what memory a request through the gateway gets."""
 
 from datetime import timedelta
+from functools import partial
 from typing import Annotated
 
 from fastapi import Depends, HTTPException, Request, status
@@ -20,7 +21,14 @@ from gateway.ports.content_key_port import ContentKeyPort
 from gateway.ports.model_provider_port import ModelProviderPort
 from gateway.repositories.memory import MemoryRepositories
 from gateway.repositories.tenancy import OrganizationMemberRepository, WorkspaceMemberRepository, WorkspaceRepository
-from gateway.services.memory import MemoryCaller, MemoryModels, MemoryService, RecallVectors, WorkspaceKeys
+from gateway.services.memory import (
+    MemoryCaller,
+    MemoryModels,
+    MemoryService,
+    MemoryToolAdmission,
+    RecallVectors,
+    WorkspaceKeys,
+)
 from gateway.services.tenancy import ManagerChecks, OrganizationService
 from gateway.services.tenancy.organization_guardrail_service import MemoryMandates
 from gateway.services.usage_and_telemetry import MemoryUsageMeter
@@ -145,6 +153,25 @@ async def get_memory_caller(
     if caller is None:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=NOT_A_MEMBER)
     return caller
+
+
+def get_memory_tool_admission(
+    request: Request, db: Annotated[AsyncSession, Depends(get_db)]
+) -> MemoryToolAdmission | None:
+    """What admits memory's tools to a request, or None where the deployment does not offer memory.
+
+    The caller is resolved on ``db``, the request's own session.
+    """
+    config: GatewayConfig = request.app.state.config
+    if not config.memory_enabled:
+        return None
+    keys = get_memory_keys(request)
+    container = get_container(request)
+    recall_vectors = get_recall_vectors(request)
+    return MemoryToolAdmission(
+        lambda uow: build_memory_service(uow, config, keys, container, recall_vectors=recall_vectors),
+        partial(memory_caller_for, db),
+    )
 
 
 MemoryServiceDep = Annotated[MemoryService, Depends(get_memory_service)]

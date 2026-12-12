@@ -9838,7 +9838,7 @@ export interface paths {
         get: operations["memory-get_workspace_memory"];
         /**
          * Set Workspace Memory
-         * @description Set a workspace's memory switches. Turning memory off stops it at once and deletes nothing.
+         * @description Set a workspace's memory switches. Turning memory off stops recall at once and deletes nothing.
          *
          *     An organization owner/admin, or an owner/admin of this workspace, may.
          */
@@ -27081,6 +27081,11 @@ export interface components {
          */
         WorkspaceMemoryPublic: {
             /**
+             * Auto Recall
+             * @description Search memory for each request's newest user turn and add what is alike enough to it, with no tool call.
+             */
+            auto_recall: boolean;
+            /**
              * Deployment Enabled
              * @description Whether this deployment offers memory at all.
              */
@@ -27101,9 +27106,14 @@ export interface components {
             };
             /**
              * Hide External
-             * @description Keep entries resting on outside content out of what members search.
+             * @description Keep entries resting on outside content out of search and recall.
              */
             hide_external: boolean;
+            /**
+             * Offer To Every Request
+             * @description Offer memory's tools to every request a member sends through the gateway, not only to one that asks for them.
+             */
+            offer_to_every_request: boolean;
             /**
              * Organization Enabled
              * @description Whether the workspace's organization has memory on.
@@ -27119,6 +27129,36 @@ export interface components {
              * @description Proposals the consolidator has not decided yet, those an admin approved included.
              */
             proposals_waiting: number;
+            /**
+             * Recall Max Entries
+             * @description The most entries automatic recall adds to one turn.
+             */
+            recall_max_entries: number;
+            /**
+             * Recall Min Relevance
+             * @description The score an entry must reach where relevance is checked.
+             */
+            recall_min_relevance: number;
+            /**
+             * Recall Min Similarity
+             * @description How alike an entry must be to the turn to be added, 0.3-0.99.
+             */
+            recall_min_similarity: number;
+            /**
+             * Recall Rerank
+             * @description Have the deployment's rerank model score the entries most alike to the turn, and add only those relevant enough; the similarity floor then no longer applies.
+             */
+            recall_rerank: boolean;
+            /**
+             * Recall Rerank Skip Similarity
+             * @description Where relevance is checked: when the most alike entry is at least this alike, 0.3-0.99, hand over by similarity without the rerank model's call. Null checks every turn.
+             */
+            recall_rerank_skip_similarity: number | null;
+            /**
+             * Rerank Available
+             * @description Whether the deployment names a rerank model, without which relevance is not checked.
+             */
+            rerank_available: boolean;
             /**
              * Retention Days
              * @description Days an unused entry is kept; null keeps the deployment's.
@@ -27148,6 +27188,11 @@ export interface components {
         };
         /** WorkspaceMemoryUpdate */
         WorkspaceMemoryUpdate: {
+            /**
+             * Auto Recall
+             * @default false
+             */
+            auto_recall: boolean;
             /** Enabled */
             enabled: boolean;
             /**
@@ -27155,6 +27200,33 @@ export interface components {
              * @default false
              */
             hide_external: boolean;
+            /**
+             * Offer To Every Request
+             * @default false
+             */
+            offer_to_every_request: boolean;
+            /**
+             * Recall Max Entries
+             * @default 3
+             */
+            recall_max_entries: number;
+            /**
+             * Recall Min Relevance
+             * @default 0.8
+             */
+            recall_min_relevance: number;
+            /**
+             * Recall Min Similarity
+             * @default 0.65
+             */
+            recall_min_similarity: number;
+            /**
+             * Recall Rerank
+             * @default false
+             */
+            recall_rerank: boolean;
+            /** Recall Rerank Skip Similarity */
+            recall_rerank_skip_similarity?: number | null;
             /** Retention Days */
             retention_days?: number | null;
             /**

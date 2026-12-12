@@ -173,10 +173,18 @@ def _workspace_public(memory: WorkspaceMemory, config: GatewayConfig) -> Workspa
         enabled=memory.enabled,
         workspace_scope_enabled=memory.workspace_scope_enabled,
         write_policy=memory.write_policy,
+        offer_to_every_request=memory.offer_to_every_request,
         hide_external=memory.hide_external,
         retention_days=memory.retention_days,
         deployment_retention_days=config.memory_retention_days,
         tombstone_days=memory.tombstone_days,
+        auto_recall=memory.auto_recall,
+        recall_min_similarity=memory.recall_min_similarity,
+        recall_max_entries=memory.recall_max_entries,
+        recall_rerank=memory.recall_rerank,
+        recall_min_relevance=memory.recall_min_relevance,
+        recall_rerank_skip_similarity=memory.recall_rerank_skip_similarity,
+        rerank_available=config.memory_rerank_model is not None,
         entries=memory.entries,
         proposals_waiting=memory.proposals_waiting,
         proposals_held=memory.proposals_held,
@@ -202,7 +210,7 @@ async def set_workspace_memory(
     workspace_id: uuid.UUID,
     body: WorkspaceMemoryUpdate,
 ) -> WorkspaceMemoryPublic:
-    """Set a workspace's memory switches. Turning memory off stops it at once and deletes nothing.
+    """Set a workspace's memory switches. Turning memory off stops recall at once and deletes nothing.
 
     An organization owner/admin, or an owner/admin of this workspace, may.
     """
@@ -210,8 +218,15 @@ async def set_workspace_memory(
         enabled=body.enabled,
         workspace_scope_enabled=body.workspace_scope_enabled,
         write_policy=body.write_policy,
+        offer_to_every_request=body.offer_to_every_request,
         hide_external=body.hide_external,
         retention_days=body.retention_days,
+        auto_recall=body.auto_recall,
+        recall_min_similarity=body.recall_min_similarity,
+        recall_max_entries=body.recall_max_entries,
+        recall_rerank=body.recall_rerank,
+        recall_min_relevance=body.recall_min_relevance,
+        recall_rerank_skip_similarity=body.recall_rerank_skip_similarity,
         tombstone_days=body.tombstone_days,
     )
     return _workspace_public(await service.change_switches(current_identity, workspace_id, change), config)

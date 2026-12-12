@@ -41,9 +41,10 @@ from gateway.models.tenancy import User
 from gateway.repositories.memory import MemoryRepositories
 from gateway.services.memory._guardrails import GuardrailsUnavailableError, MandatedGuardrails, MemoryGuardrails
 from gateway.services.memory._keys import WorkspaceKeys
-from gateway.services.memory._lexical import QUERY_MAX_CHARS
+from gateway.services.memory._lexical import IDENTIFIER_ADMIT, QUERY_MAX_CHARS
 from gateway.services.memory._models import (
     EMBEDDING_ENDPOINT,
+    RECALL_ENDPOINT,
     Decision,
     DecisionAction,
     MemoryModelError,
@@ -65,7 +66,7 @@ from gateway.services.memory._store import (
     Provenance,
     RankCandidate,
 )
-from gateway.services.memory._timing import timed
+from gateway.services.memory._timing import RERANK_SKIPPED, timed
 
 SEARCH_LIMIT_MAX = 10
 HISTORY_LIMIT = 20
@@ -83,6 +84,19 @@ DEFAULT_TOMBSTONE_DAYS = 90
 # Passes a proposal may fail on a model, or on a mandated guardrail that could not run, before it waits for an
 # admin instead.
 MAX_ATTEMPTS = 5
+# Automatic recall: how alike an entry must be to a request's newest turn, and how many are handed over. How alike
+# is the embedding model's own scale: 0.65 suits nomic-embed-text, and another model may want another floor.
+DEFAULT_RECALL_MIN_SIMILARITY = 0.65
+DEFAULT_RECALL_MAX_ENTRIES = 3
+# How far below the most alike entry another may be and still be handed over: one alike only in a name the
+# question mentions falls well below what the question is about.
+RECALL_MARGIN = 0.1
+# Where a workspace checks relevance: the score an entry must reach by default, on qwen3-reranker's scale, and how
+# many of the most alike entries the rerank model scores, whatever their similarity, since it is the check.
+DEFAULT_RECALL_MIN_RELEVANCE = 0.8
+RERANK_CANDIDATES = 10
+# The read record automatic recall leaves.
+RECALL_TOOL = "auto_recall"
 
 _TRUST_RANK: dict[MemoryTrust, int] = {"external": 0, "agent": 1, "reviewed": 2}
 
@@ -160,6 +174,18 @@ class Swept:
 
 
 @dataclass(frozen=True)
+class MemoryOffer:
+    """What a request through the gateway may get: memory's tools when it asks, or whether it asks or not.
+
+    ``auto_recall`` hands it what memory holds on its newest turn, unasked.
+    """
+
+    on: bool
+    every_request: bool
+    auto_recall: bool = False
+
+
+@dataclass(frozen=True)
 class OrganizationMemory:
     organization_id: uuid.UUID
     enabled: bool
@@ -174,8 +200,15 @@ class WorkspaceMemory:
     enabled: bool
     workspace_scope_enabled: bool
     write_policy: MemoryWritePolicy
+    offer_to_every_request: bool
     hide_external: bool
     retention_days: int | None
+    auto_recall: bool
+    recall_min_similarity: float
+    recall_max_entries: int
+    recall_rerank: bool
+    recall_min_relevance: float
+    recall_rerank_skip_similarity: float | None
     tombstone_days: int
     entries: dict[str, int]
     # Proposals the consolidator has yet to decide, those an admin approved included; and the shared ones it held
@@ -202,8 +235,17 @@ class SwitchChange:
     enabled: bool
     workspace_scope_enabled: bool
     write_policy: MemoryWritePolicy
+    offer_to_every_request: bool
     hide_external: bool
     retention_days: int | None
+    auto_recall: bool = False
+    recall_min_similarity: float = DEFAULT_RECALL_MIN_SIMILARITY
+    recall_max_entries: int = DEFAULT_RECALL_MAX_ENTRIES
+    # Checked only where the deployment names a rerank model; kept either way, so naming one later honours it.
+    recall_rerank: bool = False
+    recall_min_relevance: float = DEFAULT_RECALL_MIN_RELEVANCE
+    # Where the most alike entry is at least this alike, hand over by similarity and skip the rerank model's call.
+    recall_rerank_skip_similarity: float | None = None
     tombstone_days: int = DEFAULT_TOMBSTONE_DAYS
 
 
@@ -416,6 +458,120 @@ class MemoryService:
                 caller.workspace_id, [entry.id, *(version.id for version in versions)]
             )
 
+    async def offer(self, caller: MemoryCaller) -> MemoryOffer:
+        """What memory the caller's request gets, by its workspace's switches."""
+        async with self._uow:
+            settings = await self._repos.settings.of_workspace(caller.workspace_id)
+            if await self._switches_if_on(caller.workspace_id) is None or settings is None:
+                return MemoryOffer(on=False, every_request=False)
+            return MemoryOffer(
+                on=True,
+                every_request=settings.offer_to_every_request,
+                auto_recall=settings.auto_recall,
+            )
+
+    async def recall(self, caller: MemoryCaller, query: str, *, context: str | None = None) -> list[Recalled]:
+        """What the caller may recall that is alike enough to ``query``, best first, for a request's newest turn.
+
+        ``context`` is the user's turns before it. An entry is as alike as the more alike of the turn alone and the
+        turn read after ``context``: a follow-up finds what its conversation is about, and a question that changes
+        the subject is not held to the old one.
+
+        Where the workspace checks relevance, the deployment's rerank model scores the entries most alike against
+        the turn, with ``context`` after it as an aside, and those reaching the workspace's score are handed over.
+        The turn comes first: led by the conversation before it, a reranker favours entries about that
+        conversation even once the subject changed. Otherwise, or when the check fails, entries clearing the
+        similarity floor are, less those well below the most alike, and so are entries sharing an identifier the
+        turn names (see ``_lexical``), however alike their embedding.
+
+        Where the lexical lane ran, the entries the reranker reads, and what is handed over, are ordered by the
+        fused score rather than by similarity; the floor, the margin and the reranker's score still decide what
+        is handed over.
+
+        Empty where the workspace does not recall automatically. Only what is handed over is recorded as read.
+
+        Raises:
+            MemoryOffError: the workspace has not turned memory on.
+            MemoryModelUnavailableError: the query could not be embedded.
+        """
+        async with self._uow:
+            switches = await self._switches(caller.workspace_id)
+            settings = await self._repos.settings.of_workspace(caller.workspace_id)
+            if settings is None or not settings.auto_recall:
+                return []
+            floor, most = settings.recall_min_similarity, settings.recall_max_entries
+            min_relevance = settings.recall_min_relevance if settings.recall_rerank else None
+            sure = settings.recall_rerank_skip_similarity if settings.recall_rerank else None
+        texts = [query] if not context else [query, f"{context}\n\n{query}"]
+        with timed("embed"):
+            vectors = await self._embed(texts, caller.workspace_id, caller.api_key_id, endpoint=RECALL_ENDPOINT)
+        model = self._models.embedding_model
+        if model is None:
+            return []
+        with timed("list"):
+            async with self._uow:
+                candidates = await self._store.recallable_refs(
+                    caller.workspace_id,
+                    member_id=caller.member_id,
+                    include_workspace=switches.workspace_scope,
+                    include_external=not switches.hide_external,
+                    embedding_model=model,
+                )
+        # The most alike, which the rerank model checks, and every other alike enough to be handed over without it.
+        alike = await self._rank(
+            caller.workspace_id,
+            candidates,
+            vectors,
+            order="similarity",
+            keep_top=RERANK_CANDIDATES,
+            keep_above=floor,
+            texts=texts,
+        )
+        most_alike = max((candidate.similarity for candidate in alike), default=floor)
+        # Each kept entry's score, id and confidence; texts are opened only for what the reranker reads and what
+        # is handed over.
+        kept: list[tuple[float, uuid.UUID, float]] | None = None
+        opened: dict[uuid.UUID, OpenedEntry] = {}
+        # Where the workspace says how alike is alike enough to need no check, an entry that alike is handed over
+        # by similarity, without the rerank model's call.
+        unmistakable = sure is not None and bool(alike) and most_alike >= sure
+        if unmistakable:
+            RERANK_SKIPPED.inc()
+        if min_relevance is not None and self._models.can_rerank and not unmistakable:
+            with timed("rerank"):
+                asked = query if not context else f"{query}\n(Said earlier in the conversation: {context})"
+                checked = [candidate.id for candidate in alike[:RERANK_CANDIDATES]]
+                async with self._uow:
+                    opened = await self._store.opened(caller.workspace_id, checked)
+                relevant = await self._relevant(
+                    caller, asked, [opened[entry_id] for entry_id in checked if entry_id in opened]
+                )
+            if relevant is not None:
+                kept = [(score, entry.id, entry.confidence) for score, entry in relevant if score >= min_relevance]
+        if kept is None:
+            kept = [
+                (_score(candidate), candidate.id, candidate.confidence)
+                for candidate in alike
+                if candidate.similarity >= max(floor, most_alike - RECALL_MARGIN)
+                or candidate.identifier >= IDENTIFIER_ADMIT
+            ]
+        chosen = sorted(kept, key=lambda scored: relevance(scored[0], scored[2]), reverse=True)[:most]
+        if not chosen:
+            return []
+        with timed("hand_over"):
+            async with self._uow:
+                unopened = [entry_id for _, entry_id, _ in chosen if entry_id not in opened]
+                if unopened:
+                    opened.update(await self._store.opened(caller.workspace_id, unopened))
+                ranked = [
+                    Recalled(opened[entry_id], relevance(score, confidence))
+                    for score, entry_id, confidence in chosen
+                    if entry_id in opened
+                ]
+                if ranked:
+                    await self._record_read(caller, RECALL_TOOL, [recalled.entry.id for recalled in ranked])
+        return ranked
+
     async def _rank(
         self,
         workspace_id: uuid.UUID,
@@ -441,6 +597,21 @@ class MemoryService:
             )
 
     # -- What workspace managers call ----------------------------------------
+
+    async def _relevant(
+        self, caller: MemoryCaller, query: str, candidates: list[OpenedEntry]
+    ) -> list[tuple[float, OpenedEntry]] | None:
+        """Each candidate with how relevant the rerank model scores it to ``query``; None when it could not."""
+        if not candidates:
+            return []
+        try:
+            scores, use = await self._models.rerank(query, [entry.text for entry in candidates])
+        except MemoryModelError as exc:
+            await self._meter_use(caller.workspace_id, caller.api_key_id, exc.use)
+            logger.warning("Automatic recall could not check relevance; it falls back to similarity")
+            return None
+        await self._meter_use(caller.workspace_id, caller.api_key_id, use)
+        return list(zip(scores, candidates, strict=True))
 
     async def organization_memory(self, user: User) -> OrganizationMemory:
         """The caller's organization's switch. Its owners and admins only."""
@@ -478,8 +649,13 @@ class MemoryService:
                 enabled=change.enabled,
                 workspace_scope_enabled=change.workspace_scope_enabled,
                 write_policy=change.write_policy,
+                offer_to_every_request=change.offer_to_every_request,
                 hide_external=change.hide_external,
                 retention_days=change.retention_days,
+                auto_recall=change.auto_recall,
+                recall_min_similarity=change.recall_min_similarity,
+                recall_max_entries=change.recall_max_entries,
+                rerank=(change.recall_rerank, change.recall_min_relevance, change.recall_rerank_skip_similarity),
                 tombstone_days=change.tombstone_days,
             )
             return await self._workspace_memory(workspace_id, organization_id)
@@ -579,8 +755,19 @@ class MemoryService:
             enabled=settings is not None and settings.enabled,
             workspace_scope_enabled=settings is not None and settings.workspace_scope_enabled,
             write_policy=settings.write_policy if settings is not None else "review",
+            offer_to_every_request=settings is not None and settings.offer_to_every_request,
             hide_external=settings is not None and settings.hide_external,
             retention_days=settings.retention_days if settings is not None else None,
+            auto_recall=settings is not None and settings.auto_recall,
+            recall_min_similarity=(
+                settings.recall_min_similarity if settings is not None else DEFAULT_RECALL_MIN_SIMILARITY
+            ),
+            recall_max_entries=settings.recall_max_entries if settings is not None else DEFAULT_RECALL_MAX_ENTRIES,
+            recall_rerank=settings is not None and settings.recall_rerank,
+            recall_rerank_skip_similarity=settings.recall_rerank_skip_similarity if settings is not None else None,
+            recall_min_relevance=(
+                settings.recall_min_relevance if settings is not None else DEFAULT_RECALL_MIN_RELEVANCE
+            ),
             tombstone_days=settings.tombstone_days if settings is not None else DEFAULT_TOMBSTONE_DAYS,
             entries=await self._repos.entries.count_by_status(workspace_id),
             proposals_waiting=await self._repos.proposals.count_pending(workspace_id),

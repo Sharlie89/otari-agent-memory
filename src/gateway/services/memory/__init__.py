@@ -1,3 +1,4 @@
+from gateway.services.memory._admission import AdmittedMemory, CallerLookup, MemoryToolAdmission
 from gateway.services.memory._guardrails import (
     GuardrailOutcome,
     GuardrailsUnavailableError,
@@ -13,6 +14,7 @@ from gateway.services.memory._service import (
     HeldProposal,
     MemoryCaller,
     MemoryMeter,
+    MemoryOffer,
     MemoryService,
     OrganizationMemory,
     Recalled,
@@ -31,10 +33,13 @@ from gateway.services.memory._store import (
     Provenance,
     RankCandidate,
 )
+from gateway.services.memory._tool_backend import MemoryToolBackend, RunMemoryTool
 from gateway.services.memory._tools import MemoryTools, ToolOutcome
 from gateway.services.memory._worker import MemoryConsolidator
 
 __all__ = [
+    "AdmittedMemory",
+    "CallerLookup",
     "EntryDraft",
     "EntryStore",
     "EntryWithHistory",
@@ -47,8 +52,11 @@ __all__ = [
     "MemoryConsolidator",
     "MemoryGuardrails",
     "MemoryMeter",
+    "MemoryOffer",
     "MemoryModels",
     "MemoryService",
+    "MemoryToolAdmission",
+    "MemoryToolBackend",
     "MemoryTools",
     "ModelUse",
     "OpenedEntry",
@@ -59,6 +67,7 @@ __all__ = [
     "RankCandidate",
     "Recalled",
     "RecallVectors",
+    "RunMemoryTool",
     "SignalReceipt",
     "Swept",
     "SwitchChange",

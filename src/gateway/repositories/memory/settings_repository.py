@@ -32,11 +32,20 @@ class SettingsRepository(BaseRepository[MemoryWorkspaceSettings, Never, Never]):
         enabled: bool,
         workspace_scope_enabled: bool,
         write_policy: MemoryWritePolicy,
+        offer_to_every_request: bool,
         hide_external: bool,
         retention_days: int | None,
+        auto_recall: bool,
+        recall_min_similarity: float,
+        recall_max_entries: int,
+        rerank: tuple[bool, float, float | None],
         tombstone_days: int,
     ) -> MemoryWorkspaceSettings:
-        """Stage the workspace's switches, creating its row the first time."""
+        """Stage the workspace's switches, creating its row the first time.
+
+        ``rerank`` is whether recall checks relevance, the score an entry must reach, and the similarity past
+        which the check is skipped (None: never).
+        """
         row = await self.of_workspace(workspace_id)
         if row is None:
             row = MemoryWorkspaceSettings(workspace_id=workspace_id, organization_id=organization_id)
@@ -45,8 +54,13 @@ class SettingsRepository(BaseRepository[MemoryWorkspaceSettings, Never, Never]):
         row.enabled = enabled
         row.workspace_scope_enabled = workspace_scope_enabled
         row.write_policy = write_policy
+        row.offer_to_every_request = offer_to_every_request
         row.hide_external = hide_external
         row.retention_days = retention_days
+        row.auto_recall = auto_recall
+        row.recall_min_similarity = recall_min_similarity
+        row.recall_max_entries = recall_max_entries
+        row.recall_rerank, row.recall_min_relevance, row.recall_rerank_skip_similarity = rerank
         row.tombstone_days = tombstone_days
         await self.db.flush()
         return row

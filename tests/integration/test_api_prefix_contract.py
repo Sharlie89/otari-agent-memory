@@ -290,7 +290,9 @@ FROZEN_LABELS = frozenset(
         PLAYGROUND_USAGE_ENDPOINT,
         # Memory's own model calls, recorded as side calls of their workspace.
         memory_models.EMBEDDING_ENDPOINT,
+        memory_models.RECALL_ENDPOINT,
         memory_models.CONSOLIDATION_ENDPOINT,
+        memory_models.RERANK_ENDPOINT,
     }
 )
 # OpenAI's Batch API names the operation each line runs by OpenAI's own path,

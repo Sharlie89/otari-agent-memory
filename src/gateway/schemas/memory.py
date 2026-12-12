@@ -143,11 +143,33 @@ class WorkspaceMemoryPublic(BaseModel):
     write_policy: MemoryWritePolicy = Field(
         description="auto keeps what the consolidator decides; review holds every shared proposal for an admin."
     )
-    hide_external: bool = Field(description="Keep entries resting on outside content out of what members search.")
+    offer_to_every_request: bool = Field(
+        description="Offer memory's tools to every request a member sends through the gateway, not only to one "
+        "that asks for them."
+    )
+    hide_external: bool = Field(description="Keep entries resting on outside content out of search and recall.")
     retention_days: int | None = Field(description="Days an unused entry is kept; null keeps the deployment's.")
     deployment_retention_days: int
     tombstone_days: int = Field(
         description="Days a forgotten entry keeps the same fact, proposed again, from coming back without an admin."
+    )
+    auto_recall: bool = Field(
+        description="Search memory for each request's newest user turn and add what is alike enough to it, "
+        "with no tool call."
+    )
+    recall_min_similarity: float = Field(description="How alike an entry must be to the turn to be added, 0.3-0.99.")
+    recall_max_entries: int = Field(description="The most entries automatic recall adds to one turn.")
+    recall_rerank: bool = Field(
+        description="Have the deployment's rerank model score the entries most alike to the turn, and add only "
+        "those relevant enough; the similarity floor then no longer applies."
+    )
+    recall_min_relevance: float = Field(description="The score an entry must reach where relevance is checked.")
+    recall_rerank_skip_similarity: float | None = Field(
+        description="Where relevance is checked: when the most alike entry is at least this alike, 0.3-0.99, hand "
+        "over by similarity without the rerank model's call. Null checks every turn."
+    )
+    rerank_available: bool = Field(
+        description="Whether the deployment names a rerank model, without which relevance is not checked."
     )
     entries: dict[str, int] = Field(description="Entry versions the workspace holds, by status.")
     proposals_waiting: int = Field(
@@ -162,9 +184,16 @@ class WorkspaceMemoryUpdate(BaseModel):
     enabled: bool
     workspace_scope_enabled: bool = False
     write_policy: MemoryWritePolicy = "review"
+    offer_to_every_request: bool = False
     hide_external: bool = False
     retention_days: int | None = Field(default=None, ge=1, le=3650)
     tombstone_days: int = Field(default=90, ge=1, le=3650)
+    auto_recall: bool = False
+    recall_min_similarity: float = Field(default=0.65, ge=0.3, le=0.99)
+    recall_max_entries: int = Field(default=3, ge=1, le=5)
+    recall_rerank: bool = False
+    recall_min_relevance: float = Field(default=0.8, ge=0.05, le=0.99)
+    recall_rerank_skip_similarity: float | None = Field(default=None, ge=0.3, le=0.99)
 
 
 class ReviewedEntryPublic(BaseModel):

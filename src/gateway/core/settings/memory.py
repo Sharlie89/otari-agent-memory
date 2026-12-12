@@ -32,20 +32,28 @@ class MemorySettings(BaseModel):
             "as provider:model. It answers with a decision, never with text to store."
         ),
     )
+    memory_rerank_model: Annotated[str | None, Shown(SettingsGroup.TOOLS)] = Field(
+        default=None,
+        description=(
+            "The rerank model a workspace's automatic recall may check relevance with, as provider:model: it scores "
+            "the entries most alike to a turn, and only those relevant enough are handed over. Unset, a workspace "
+            "cannot turn the check on."
+        ),
+    )
     memory_recall_cache: Annotated[bool, OMITTED] = Field(
         default=True,
         description=(
-            "Hold the entry embeddings a search opens in each gateway process for up to ten minutes, so a search opens "
+            "Hold the entry embeddings recall opens in each gateway process for up to ten minutes, so a turn opens "
             "only those it has not opened yet, and, with memory_lexical_search, each entry's words beside them. Never "
-            "an entry's text, and which entries a member may recall is read from the database every time. Off opens "
-            "every entry on every search: plaintext lives no longer than a request, and erasing a workspace leaves "
+            "an entry's text, and which entries a member may recall is read from the database every turn. Off opens "
+            "every entry on every turn: plaintext lives no longer than a request, and erasing a workspace leaves "
             "nothing opened in any process."
         ),
     )
     memory_lexical_search: Annotated[bool, OMITTED] = Field(
         default=True,
         description=(
-            "Rank memory_search by words and identifiers as well as by embedding similarity, so an exact "
+            "Rank recall and memory_search by words and identifiers as well as by embedding similarity, so an exact "
             "name (a function, a file path, a ticket) is found. Each process that ranks opens the candidates' texts "
             "to index their words, and holds those words beside the embeddings, under memory_recall_cache's bounds. "
             "Off ranks by similarity alone and opens only the texts it hands over."

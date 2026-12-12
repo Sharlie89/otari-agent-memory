@@ -39,6 +39,7 @@ _EXPOSED_FAMILIES: set[tuple[str, str, tuple[str, ...]]] = {
     ("gateway_memory_keys_unopened", "counter", ("reason",)),
     ("gateway_memory_lexical_fallbacks", "counter", ()),
     ("gateway_memory_recall_stage_seconds", "histogram", ("stage",)),
+    ("gateway_memory_rerank_skipped", "counter", ()),
     ("gateway_memory_rows_unopened", "counter", ("table",)),
     ("gateway_output_tokens_per_second", "histogram", ("provider", "model")),
     ("gateway_rate_limit_hits", "counter", ()),

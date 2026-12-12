@@ -82,6 +82,9 @@ CONVERSATION_HEADER = "Otari-Conversation-Id"
 # content. The client answers for its users' consent. See docs/sessions.md.
 TRACE_CONTENT_HEADER = "Otari-Trace-Content"
 TRACE_CONTENT_KEEP = "keep"
+# Request header a request routed through the gateway sends as ``on`` to ask for
+# memory's tools, or ``off`` to decline a workspace's offer. See docs/memory.md.
+MEMORY_HEADER = "Otari-Memory"
 # Response header naming one inference request, minted by the gateway. Clients use
 # it to correlate a response with its usage record.
 REQUEST_ID_HEADER = "Otari-Request-ID"

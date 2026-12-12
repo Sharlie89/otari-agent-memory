@@ -36172,6 +36172,11 @@
       "WorkspaceMemoryPublic": {
         "description": "A workspace's memory switches, what the deployment allows, and how much the workspace holds.",
         "properties": {
+          "auto_recall": {
+            "description": "Search memory for each request's newest user turn and add what is alike enough to it, with no tool call.",
+            "title": "Auto Recall",
+            "type": "boolean"
+          },
           "deployment_enabled": {
             "description": "Whether this deployment offers memory at all.",
             "title": "Deployment Enabled",
@@ -36195,8 +36200,13 @@
             "type": "object"
           },
           "hide_external": {
-            "description": "Keep entries resting on outside content out of what members search.",
+            "description": "Keep entries resting on outside content out of search and recall.",
             "title": "Hide External",
+            "type": "boolean"
+          },
+          "offer_to_every_request": {
+            "description": "Offer memory's tools to every request a member sends through the gateway, not only to one that asks for them.",
+            "title": "Offer To Every Request",
             "type": "boolean"
           },
           "organization_enabled": {
@@ -36213,6 +36223,43 @@
             "description": "Proposals the consolidator has not decided yet, those an admin approved included.",
             "title": "Proposals Waiting",
             "type": "integer"
+          },
+          "recall_max_entries": {
+            "description": "The most entries automatic recall adds to one turn.",
+            "title": "Recall Max Entries",
+            "type": "integer"
+          },
+          "recall_min_relevance": {
+            "description": "The score an entry must reach where relevance is checked.",
+            "title": "Recall Min Relevance",
+            "type": "number"
+          },
+          "recall_min_similarity": {
+            "description": "How alike an entry must be to the turn to be added, 0.3-0.99.",
+            "title": "Recall Min Similarity",
+            "type": "number"
+          },
+          "recall_rerank": {
+            "description": "Have the deployment's rerank model score the entries most alike to the turn, and add only those relevant enough; the similarity floor then no longer applies.",
+            "title": "Recall Rerank",
+            "type": "boolean"
+          },
+          "recall_rerank_skip_similarity": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where relevance is checked: when the most alike entry is at least this alike, 0.3-0.99, hand over by similarity without the rerank model's call. Null checks every turn.",
+            "title": "Recall Rerank Skip Similarity"
+          },
+          "rerank_available": {
+            "description": "Whether the deployment names a rerank model, without which relevance is not checked.",
+            "title": "Rerank Available",
+            "type": "boolean"
           },
           "retention_days": {
             "anyOf": [
@@ -36258,10 +36305,18 @@
           "enabled",
           "workspace_scope_enabled",
           "write_policy",
+          "offer_to_every_request",
           "hide_external",
           "retention_days",
           "deployment_retention_days",
           "tombstone_days",
+          "auto_recall",
+          "recall_min_similarity",
+          "recall_max_entries",
+          "recall_rerank",
+          "recall_min_relevance",
+          "recall_rerank_skip_similarity",
+          "rerank_available",
           "entries",
           "proposals_waiting",
           "proposals_held"
@@ -36272,6 +36327,11 @@
       "WorkspaceMemoryUpdate": {
         "additionalProperties": false,
         "properties": {
+          "auto_recall": {
+            "default": false,
+            "title": "Auto Recall",
+            "type": "boolean"
+          },
           "enabled": {
             "title": "Enabled",
             "type": "boolean"
@@ -36280,6 +36340,50 @@
             "default": false,
             "title": "Hide External",
             "type": "boolean"
+          },
+          "offer_to_every_request": {
+            "default": false,
+            "title": "Offer To Every Request",
+            "type": "boolean"
+          },
+          "recall_max_entries": {
+            "default": 3,
+            "maximum": 5.0,
+            "minimum": 1.0,
+            "title": "Recall Max Entries",
+            "type": "integer"
+          },
+          "recall_min_relevance": {
+            "default": 0.8,
+            "maximum": 0.99,
+            "minimum": 0.05,
+            "title": "Recall Min Relevance",
+            "type": "number"
+          },
+          "recall_min_similarity": {
+            "default": 0.65,
+            "maximum": 0.99,
+            "minimum": 0.3,
+            "title": "Recall Min Similarity",
+            "type": "number"
+          },
+          "recall_rerank": {
+            "default": false,
+            "title": "Recall Rerank",
+            "type": "boolean"
+          },
+          "recall_rerank_skip_similarity": {
+            "anyOf": [
+              {
+                "maximum": 0.99,
+                "minimum": 0.3,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recall Rerank Skip Similarity"
           },
           "retention_days": {
             "anyOf": [
@@ -71216,7 +71320,7 @@
         ]
       },
       "put": {
-        "description": "Set a workspace's memory switches. Turning memory off stops it at once and deletes nothing.\n\nAn organization owner/admin, or an owner/admin of this workspace, may.",
+        "description": "Set a workspace's memory switches. Turning memory off stops recall at once and deletes nothing.\n\nAn organization owner/admin, or an owner/admin of this workspace, may.",
         "operationId": "memory-set_workspace_memory",
         "parameters": [
           {
