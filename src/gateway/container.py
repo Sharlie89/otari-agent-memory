@@ -41,6 +41,7 @@ from gateway.adapters.feedback_delivery_adapter import ReceiverFeedbackDeliveryA
 from gateway.adapters.file_storage_adapter import build_file_storage_port
 from gateway.adapters.growth_signal_adapter import NullGrowthSignalAdapter
 from gateway.adapters.identity_provider_adapter import DeploymentIdentityProviderAdapter
+from gateway.adapters.memory_backend_adapter import BuiltinMemoryBackendResolver, OtariMemoryBackend
 from gateway.adapters.model_provider_adapter import HostedProviderModelProviderAdapter
 from gateway.adapters.provider_file_adapter import AnyLlmProviderFiles
 from gateway.adapters.rate_limit_store_adapter import build_rate_limit_store
@@ -63,6 +64,7 @@ from gateway.ports.feedback_delivery_port import FeedbackDeliveryPort
 from gateway.ports.file_storage_port import FileStoragePort
 from gateway.ports.growth_signal_port import GrowthSignalPort
 from gateway.ports.identity_provider_port import IdentityProviderPort
+from gateway.ports.memory_backend_resolver_port import MemoryBackendResolver
 from gateway.ports.model_provider_port import ModelProviderPort
 from gateway.ports.provider_file_port import ProviderFilePort
 from gateway.ports.rate_limit_store_port import RateLimitStorePort
@@ -72,6 +74,7 @@ from gateway.ports.signup_invite_port import SignupInvitePort
 from gateway.ports.telemetry_storage_port import TelemetryStoragePort
 from gateway.ports.usage_signal_port import UsageSignalPort
 from gateway.repositories.tenancy import UserRepository
+from gateway.services.memory import MemoryService
 from gateway.services.organizations import MembershipListener
 from gateway.services.providers import HostedProviderService
 from gateway.services.tenancy import forget_unproven_access
@@ -99,6 +102,7 @@ PortFactory = Callable[[AsyncSession | None], T]
 UnitOfWorkPortFactory = Callable[[AsyncSession | None, UnitOfWork | None], T]
 MembershipListenerBuilder = Callable[[UnitOfWork], MembershipListener]
 HostedProviderServiceBuilder = Callable[[UnitOfWork], HostedProviderService]
+MemoryServiceBuilder = Callable[[UnitOfWork], MemoryService]
 Register = Callable[["Container"], None]
 
 
@@ -483,6 +487,26 @@ def _content_key_port_factory(config: GatewayConfig | None) -> PortFactory[Conte
     return factory
 
 
+def _memory_backend_resolver_factory(
+    memory_service: MemoryServiceBuilder | None,
+) -> UnitOfWorkPortFactory[MemoryBackendResolver]:
+    """The core ``MemoryBackendResolver`` factory: Otari's own memory for every workspace.
+
+    Its backend runs on the memory service of the call's Unit of Work, which ``memory_service`` builds; the
+    builder lives in the API layer, as the hosted-provider service's does.
+    """
+
+    def build(session: AsyncSession | None, uow: UnitOfWork | None) -> MemoryBackendResolver:
+        del session
+        if uow is None or memory_service is None:
+            port = _port_name(MemoryBackendResolver)
+            msg = f"a unit of work and a memory service builder are required to build {port}"
+            raise ContainerError(msg)
+        return BuiltinMemoryBackendResolver(OtariMemoryBackend(memory_service(uow)))
+
+    return build
+
+
 def _rate_limit_store_port_factory(config: GatewayConfig | None) -> PortFactory[RateLimitStorePort]:
     """The core ``RateLimitStorePort`` factory, closed over this app's config.
 
@@ -523,6 +547,7 @@ def build_container(
     *,
     membership_listener: MembershipListenerBuilder | None = None,
     hosted_provider_service: HostedProviderServiceBuilder | None = None,
+    memory_service: MemoryServiceBuilder | None = None,
 ) -> Container:
     """Build the composition-root container for this deployment.
 
@@ -534,7 +559,8 @@ def build_container(
     organization service notifies. It is a parameter because its builder lives
     in the API layer, which this module cannot import. ``hosted_provider_service``
     builds the service the model provider adapter serves hosted inference from,
-    for the same reason.
+    and ``memory_service`` the one Otari's own memory backend runs on, for the
+    same reason.
 
     Raises:
         BootstrapError: If the selector is present but blank, or names a
@@ -609,6 +635,10 @@ def build_container(
     # Feedback: the base forwards each message to the otari.ai intake. The
     # build that runs the intake delivers in its own process instead.
     container.bind(FeedbackDeliveryPort, _feedback_delivery_adapter)
+    # Where a workspace's agent memory is kept: the base answers Otari's own
+    # memory for every workspace. A deployment that connects other memory
+    # services binds a resolver that answers by the workspace's choice.
+    container.bind_with_unit_of_work(MemoryBackendResolver, _memory_backend_resolver_factory(memory_service))
     if config is not None:
         # Asked once, at build, rather than per request: selecting a hosted
         # provider is itself what publishes code execution on ``/v1/tools``, in

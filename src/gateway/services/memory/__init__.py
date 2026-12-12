@@ -1,3 +1,4 @@
+from gateway.services.memory._access import MemoryAccess, MemoryRefusal
 from gateway.services.memory._admission import AdmittedMemory, CallerLookup, MemoryToolAdmission
 from gateway.services.memory._guardrails import (
     GuardrailOutcome,
@@ -13,6 +14,7 @@ from gateway.services.memory._service import (
     FlagReason,
     HeldProposal,
     MemoryCaller,
+    MemoryInForce,
     MemoryMeter,
     MemoryOffer,
     MemoryService,
@@ -39,6 +41,9 @@ from gateway.services.memory._worker import MemoryConsolidator
 
 __all__ = [
     "AdmittedMemory",
+    "MemoryAccess",
+    "MemoryInForce",
+    "MemoryRefusal",
     "CallerLookup",
     "EntryDraft",
     "EntryStore",

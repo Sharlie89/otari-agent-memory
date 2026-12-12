@@ -756,7 +756,7 @@ async def test_forgetting_leaves_a_sealed_tombstone_for_each_version_and_no_text
             None,
             "test:embed",
         )
-        assert tombstone.embedding_sealed.startswith("mem1.")
+        assert tombstone.embedding_sealed is not None and tombstone.embedding_sealed.startswith("mem1.")
         assert tombstone.expires_at - tombstone.forgotten_at == timedelta(days=90)
     dump = await async_db.execute(text("SELECT row_to_json(t)::text FROM memory_tombstones t"))
     assert all("deploy" not in row.lower() for row in dump.scalars().all())

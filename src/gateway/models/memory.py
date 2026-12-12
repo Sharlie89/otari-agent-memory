@@ -223,16 +223,22 @@ class MemoryProposal(Base):
 
 
 class MemoryTombstone(Base):
-    """What is kept of a forgotten entry version until it expires: its embedding, sealed, and never its text.
+    """What is kept of a forgotten entry version until it expires, never its text.
 
-    A proposal this alike to it is not kept silently: a shared one waits for an admin, and a member's own is
-    dropped. Erasing the workspace deletes it, and so does the sweep once ``expires_at`` passes.
+    Its embedding, sealed, and for an item another memory service kept, a keyed hash of its normalized text
+    (``text_hash``, an HMAC under the workspace data key ``key_id`` names). A proposal this alike to it, or with
+    the same text, is not kept silently: a shared one waits for an admin, and a member's own is dropped. Erasing
+    the workspace deletes it, and so does the sweep once ``expires_at`` passes.
     """
 
     __tablename__ = "memory_tombstones"
     __table_args__ = (
         CheckConstraint(_one_of("scope", MEMORY_SCOPES), name="check_memory_tombstones_scope"),
         CheckConstraint(_OWNER_MATCHES_SCOPE, name="check_memory_tombstones_owner"),
+        CheckConstraint(
+            "(embedding_sealed IS NULL) = (embedding_model IS NULL)", name="check_memory_tombstones_embedding"
+        ),
+        CheckConstraint("embedding_sealed IS NOT NULL OR text_hash IS NOT NULL", name="check_memory_tombstones_kept"),
         # What the consolidator compares a proposal with: the live tombstones of its scope.
         Index("ix_memory_tombstones_workspace_scope", "workspace_id", "scope"),
         # The sweep: the tombstones past their expiry.
@@ -245,8 +251,9 @@ class MemoryTombstone(Base):
     # Set on member tombstones only; deleting the member deletes them.
     owner_user_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("user.id", ondelete="CASCADE"), index=True)
     key_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("memory_keys.id", ondelete="RESTRICT"), index=True)
-    embedding_sealed: Mapped[str] = mapped_column(Text)
-    embedding_model: Mapped[str] = mapped_column(String(MODEL_NAME_MAX_LENGTH))
+    embedding_sealed: Mapped[str | None] = mapped_column(Text)
+    embedding_model: Mapped[str | None] = mapped_column(String(MODEL_NAME_MAX_LENGTH))
+    text_hash: Mapped[str | None] = mapped_column(String(64))
     forgotten_at: Mapped[datetime] = mapped_column(
         UtcDateTime(), default=lambda: datetime.now(UTC), server_default=func.now()
     )
