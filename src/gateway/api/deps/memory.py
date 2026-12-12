@@ -1,4 +1,8 @@
-"""How a request reaches agent memory: its service, its caller, and what memory a request through the gateway gets."""
+"""How a request reaches agent memory: its service, its caller, and what memory a request through the gateway gets.
+
+Every agent-facing call goes through :class:`MemoryAccess`, which hands it to the backend the container's
+``MemoryBackendResolver`` answers for the workspace.
+"""
 
 from datetime import timedelta
 from functools import partial
@@ -6,6 +10,7 @@ from typing import Annotated
 
 from fastapi import Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.datastructures import State
 
 from gateway.api.deps._base import ContainerDep, get_config, get_container, get_unit_of_work
 from gateway.api.deps.auth import verify_api_key
@@ -18,10 +23,12 @@ from gateway.exceptions.memory_exceptions import NOT_A_MEMBER
 from gateway.models.api_keys import APIKey
 from gateway.models.tenancy import MANAGEMENT_ROLES
 from gateway.ports.content_key_port import ContentKeyPort
+from gateway.ports.memory_backend_resolver_port import MemoryBackendResolver
 from gateway.ports.model_provider_port import ModelProviderPort
 from gateway.repositories.memory import MemoryRepositories
 from gateway.repositories.tenancy import OrganizationMemberRepository, WorkspaceMemberRepository, WorkspaceRepository
 from gateway.services.memory import (
+    MemoryAccess,
     MemoryCaller,
     MemoryModels,
     MemoryService,
@@ -71,24 +78,53 @@ def build_memory_service(
 
 def get_memory_keys(request: Request) -> WorkspaceKeys:
     """This app's memory data keys, built on first use and held for every request, so opened keys are shared."""
-    keys: WorkspaceKeys | None = getattr(request.app.state, "memory_keys", None)
+    return _app_memory_keys(request.app.state)
+
+
+def _app_memory_keys(state: State) -> WorkspaceKeys:
+    keys: WorkspaceKeys | None = getattr(state, "memory_keys", None)
     if keys is None:
-        config: GatewayConfig = request.app.state.config
-        keys = memory_keys_for(config, get_container(request).resolve(ContentKeyPort, None))
-        request.app.state.memory_keys = keys
+        config: GatewayConfig = state.config
+        container: Container = state.container
+        keys = memory_keys_for(config, container.resolve(ContentKeyPort, None))
+        state.memory_keys = keys
     return keys
 
 
 def get_recall_vectors(request: Request) -> RecallVectors | None:
-    """This app's opened entry embeddings, held for every request; None where the deployment holds none."""
-    config: GatewayConfig = request.app.state.config
+    """This app's opened recall embeddings, held for every request; None where the deployment holds none."""
+    return _app_recall_vectors(request.app.state)
+
+
+def _app_recall_vectors(state: State) -> RecallVectors | None:
+    config: GatewayConfig = state.config
     if not config.memory_recall_cache:
         return None
-    held: RecallVectors | None = getattr(request.app.state, "memory_recall_vectors", None)
+    held: RecallVectors | None = getattr(state, "memory_recall_vectors", None)
     if held is None:
         held = RecallVectors()
-        request.app.state.memory_recall_vectors = held
+        state.memory_recall_vectors = held
     return held
+
+
+def build_app_memory_service(uow: UnitOfWork, state: State) -> MemoryService:
+    """The memory service Otari's own memory backend runs on ``uow``, over the app's keys and embeddings.
+
+    Handed to the container, which builds that backend; it reads the app's state when a call is made.
+    """
+    container: Container = state.container
+    return build_memory_service(
+        uow,
+        state.config,
+        _app_memory_keys(state),
+        container,
+        recall_vectors=_app_recall_vectors(state),
+    )
+
+
+def _memory_access_on(uow: UnitOfWork, service: MemoryService, container: Container) -> MemoryAccess:
+    """Otari's side of memory on ``uow``: ``service`` for the switches, and the backend the container resolves."""
+    return MemoryAccess(service, container.resolve(MemoryBackendResolver, None, uow=uow))
 
 
 def get_memory_service(
@@ -101,6 +137,15 @@ def get_memory_service(
 ) -> MemoryService:
     """The request's memory service. The consolidator builds its own through ``build_memory_service``."""
     return build_memory_service(uow, config, keys, container, db, recall_vectors=recall_vectors)
+
+
+def get_memory_access(
+    uow: Annotated[UnitOfWork, Depends(get_unit_of_work)],
+    service: Annotated[MemoryService, Depends(get_memory_service)],
+    container: ContainerDep,
+) -> MemoryAccess:
+    """What an agent's memory calls on this request run through, on the request's Unit of Work."""
+    return _memory_access_on(uow, service, container)
 
 
 async def memory_caller_for(
@@ -169,10 +214,15 @@ def get_memory_tool_admission(
     container = get_container(request)
     recall_vectors = get_recall_vectors(request)
     return MemoryToolAdmission(
-        lambda uow: build_memory_service(uow, config, keys, container, recall_vectors=recall_vectors),
+        lambda uow: _memory_access_on(
+            uow,
+            build_memory_service(uow, config, keys, container, recall_vectors=recall_vectors),
+            container,
+        ),
         partial(memory_caller_for, db),
     )
 
 
 MemoryServiceDep = Annotated[MemoryService, Depends(get_memory_service)]
+MemoryAccessDep = Annotated[MemoryAccess, Depends(get_memory_access)]
 MemoryCallerDep = Annotated[MemoryCaller, Depends(get_memory_caller)]

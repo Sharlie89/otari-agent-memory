@@ -14,17 +14,18 @@ from gateway.repositories.memory.fenced_repository import FencedRepository
 
 @dataclass(frozen=True)
 class NewTombstone:
-    """What a forgotten entry version leaves behind. Its embedding arrives sealed."""
+    """What a forgotten entry version leaves behind. Its embedding arrives sealed, its text hash already keyed."""
 
     id: uuid.UUID
     workspace_id: uuid.UUID
     scope: MemoryScope
     owner_user_id: uuid.UUID | None
     key_id: uuid.UUID
-    embedding_sealed: str
-    embedding_model: str
+    embedding_sealed: str | None
+    embedding_model: str | None
     forgotten_at: datetime
     expires_at: datetime
+    text_hash: str | None = None
 
 
 class TombstoneRepository(FencedRepository[MemoryTombstone]):
@@ -47,6 +48,7 @@ class TombstoneRepository(FencedRepository[MemoryTombstone]):
                 key_id=tombstone.key_id,
                 embedding_sealed=tombstone.embedding_sealed,
                 embedding_model=tombstone.embedding_model,
+                text_hash=tombstone.text_hash,
                 forgotten_at=tombstone.forgotten_at,
                 expires_at=tombstone.expires_at,
             )
@@ -69,6 +71,21 @@ class TombstoneRepository(FencedRepository[MemoryTombstone]):
             MemoryTombstone.workspace_id == workspace_id,
             MemoryTombstone.scope == scope,
             MemoryTombstone.embedding_model == embedding_model,
+            MemoryTombstone.expires_at > now,
+        )
+        if owner_user_id is not None:
+            query = query.where(MemoryTombstone.owner_user_id == owner_user_id)
+        result = await self.db.execute(query.order_by(MemoryTombstone.forgotten_at, MemoryTombstone.id))
+        return result.scalars().all()
+
+    async def live_any(
+        self, workspace_id: uuid.UUID, *, scope: MemoryScope, owner_user_id: uuid.UUID | None, now: datetime
+    ) -> Sequence[MemoryTombstone]:
+        """The unexpired tombstones of ``scope`` and owner, whatever model embedded them or none did."""
+        await self._fence(workspace_id)
+        query = select(MemoryTombstone).where(
+            MemoryTombstone.workspace_id == workspace_id,
+            MemoryTombstone.scope == scope,
             MemoryTombstone.expires_at > now,
         )
         if owner_user_id is not None:

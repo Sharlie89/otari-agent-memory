@@ -16,9 +16,12 @@ workspace's vectors without ever storing one in the clear.
 
 import base64
 import binascii
+import hashlib
+import hmac
 import json
 import os
 import sys
+import unicodedata
 import uuid
 from array import array
 from collections.abc import Sequence
@@ -71,6 +74,17 @@ def associated_data(
         sort_keys=True,
         separators=(",", ":"),
     ).encode()
+
+
+def text_mark(key: bytes, text: str) -> str:
+    """A keyed hash of ``text`` normalized, for a tombstone to recognize the same text by without keeping it.
+
+    Normalized as NFKC, case-folded, with runs of whitespace made one space and the ends trimmed of spaces and
+    closing punctuation, so the same sentence written again matches. Keyed under the workspace data key, so it
+    is no dictionary lookup, and means nothing once the key is deleted.
+    """
+    normalized = " ".join(unicodedata.normalize("NFKC", text).casefold().split()).strip(" .!?;:,")
+    return hmac.new(key, b"otari-memory-tombstone-text:v1\x00" + normalized.encode(), hashlib.sha256).hexdigest()
 
 
 def seal(key: bytes, plaintext: bytes, aad: bytes) -> str:

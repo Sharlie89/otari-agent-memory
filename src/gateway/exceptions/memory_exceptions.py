@@ -12,6 +12,10 @@ from gateway.exceptions import (
 
 SEALING_UNAVAILABLE = "Memory can't store anything right now. Try again later."
 MODEL_UNAVAILABLE = "Memory can't search or store right now. Try again later."
+BACKEND_UNAVAILABLE = "Memory can't answer right now. Try again later."
+NOT_SUPPORTED = "This workspace's memory does not support {capability}."
+GUARDRAIL_REFUSED = "Your organization's guardrails do not let memory keep that."
+FORGOTTEN = "That is something you asked memory to forget, so it is not kept again."
 MEMORY_OFF = (
     "Memory is off for this workspace. Its organization's owners or admins, and then the workspace's, can turn it on."
 )
@@ -55,6 +59,39 @@ class MemoryModelUnavailableError(TenancyError):
 
     def __init__(self) -> None:
         super().__init__(MODEL_UNAVAILABLE)
+
+
+class MemoryUnavailableError(TenancyError):
+    """The workspace's memory backend did not answer, or refused in words Otari does not pass on."""
+
+    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+
+    def __init__(self) -> None:
+        super().__init__(BACKEND_UNAVAILABLE)
+
+
+class MemoryNotSupportedError(TenancyValidationError):
+    """The call needs something the workspace's memory backend does not do, such as search filters."""
+
+    status_code = status.HTTP_422_UNPROCESSABLE_CONTENT
+
+    def __init__(self, capability: str) -> None:
+        super().__init__(NOT_SUPPORTED.format(capability=capability.replace("_", " ")))
+        self.capability = capability
+
+
+class MemoryGuardrailRefusedError(TenancyForbiddenError):
+    """A member's own write a mandated guardrail refused, to a memory Otari does not run. Names no guardrail."""
+
+    def __init__(self) -> None:
+        super().__init__(GUARDRAIL_REFUSED)
+
+
+class MemoryForgottenError(TenancyConflictError):
+    """A member's own write of what they forgot, to a memory Otari does not run, while its tombstone lasts."""
+
+    def __init__(self) -> None:
+        super().__init__(FORGOTTEN)
 
 
 class MemoryOffError(TenancyForbiddenError):

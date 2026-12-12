@@ -296,7 +296,10 @@ Agent memory: what agents of a workspace may recall across models and sessions.
 Agents propose, a consolidator decides what is kept, and each entry is a version
 with its provenance and a trust level. A member's own entries are theirs alone;
 the workspace's are shared by every member's agents. `MemoryService` is its one
-service.
+service. An agent's calls reach memory through `MemoryAccess`, which applies
+what Otari decides itself (the caller, the switches, the write checks) and hands
+each call to the `MemoryBackend` that `MemoryBackendResolver` answers for the
+workspace; Otari's own memory is the core one, an adapter over `MemoryService`.
 
 Every entry, proposal and embedding is sealed under a data key of its workspace,
 which `ContentKeyPort` makes and opens, so nothing an agent wrote is readable at

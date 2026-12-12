@@ -5,6 +5,7 @@ value was moved onto another row, is left out of what is read rather than
 failing the read, and counted.
 """
 
+import hmac
 import uuid
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
@@ -32,6 +33,7 @@ from gateway.services.memory._sealing import (
     open_sealed,
     pack_embedding,
     seal,
+    text_mark,
     unpack_embedding,
     unpack_embedding_array,
 )
@@ -148,6 +150,14 @@ class OpenedTombstone:
 
     id: uuid.UUID
     embedding: tuple[float, ...]
+
+
+@dataclass(frozen=True)
+class ForgottenMarks:
+    """The live tombstones a text is checked against: those with the same text, and those to compare by embedding."""
+
+    same_text: list[uuid.UUID]
+    embedded: list[OpenedTombstone]
 
 
 class EntryStore:
@@ -324,12 +334,108 @@ class EntryStore:
                 field="embedding",
             )
             try:
-                if key is None or row.workspace_id != workspace_id:
+                if key is None or row.workspace_id != workspace_id or row.embedding_sealed is None:
                     raise SealedValueError("its key is gone")
                 opened.append(OpenedTombstone(row.id, unpack_embedding(open_sealed(key, row.embedding_sealed, aad))))
             except SealedValueError:
                 UNOPENED_ROWS.labels(table="memory_tombstones").inc()
         return opened
+
+    async def write_text_tombstones(
+        self,
+        workspace_id: uuid.UUID,
+        *,
+        scope: MemoryScope,
+        owner_user_id: uuid.UUID | None,
+        texts: Sequence[str],
+        embeddings: Sequence[Sequence[float]] | None,
+        embedding_model: str | None,
+        at: datetime,
+        expires_at: datetime,
+    ) -> list[uuid.UUID]:
+        """Stage a tombstone for each text of an item another memory service forgot; their ids.
+
+        Each keeps a keyed hash of its text, and its embedding sealed where ``embeddings`` has one, under the
+        workspace's current key. Never the text.
+
+        Raises:
+            MemorySealingUnavailableError: no data key could be had, so nothing was staged.
+        """
+        key = await self._keys.for_sealing(self._repos.keys, workspace_id)
+        tombstones: list[NewTombstone] = []
+        for index, text in enumerate(texts):
+            tombstone_id = uuid.uuid4()
+            embedding = embeddings[index] if embeddings is not None and embedding_model is not None else None
+            aad = associated_data(
+                workspace_id=workspace_id,
+                scope=scope,
+                owner_user_id=owner_user_id,
+                record="tombstone",
+                record_id=tombstone_id,
+                field="embedding",
+            )
+            sealed = seal(key.plaintext, pack_embedding(embedding), aad) if embedding is not None else None
+            tombstones.append(
+                NewTombstone(
+                    id=tombstone_id,
+                    workspace_id=workspace_id,
+                    scope=scope,
+                    owner_user_id=owner_user_id,
+                    key_id=key.id,
+                    embedding_sealed=sealed,
+                    embedding_model=embedding_model if sealed is not None else None,
+                    text_hash=text_mark(key.plaintext, text),
+                    forgotten_at=at,
+                    expires_at=expires_at,
+                )
+            )
+        await self._repos.tombstones.add_all(tombstones)
+        return [tombstone.id for tombstone in tombstones]
+
+    async def forgotten_marks(
+        self,
+        workspace_id: uuid.UUID,
+        *,
+        scope: MemoryScope,
+        owner_user_id: uuid.UUID | None,
+        text: str,
+        embedding_model: str | None,
+        now: datetime,
+    ) -> ForgottenMarks:
+        """The live tombstones of ``scope`` with the same text as ``text``, and those embedded by the model, opened.
+
+        Any whose key no longer opens is left out, and counted.
+        """
+        rows = await self._repos.tombstones.live_any(workspace_id, scope=scope, owner_user_id=owner_user_id, now=now)
+        keys = await self._keys.for_opening(self._repos.keys, workspace_id, {row.key_id for row in rows})
+        same_text: list[uuid.UUID] = []
+        embedded: list[OpenedTombstone] = []
+        marks: dict[uuid.UUID, str] = {}
+        for row in rows:
+            key = keys.get(row.key_id)
+            if key is None or row.workspace_id != workspace_id:
+                UNOPENED_ROWS.labels(table="memory_tombstones").inc()
+                continue
+            if row.text_hash is not None:
+                mark = marks.setdefault(row.key_id, text_mark(key, text))
+                if hmac.compare_digest(row.text_hash, mark):
+                    same_text.append(row.id)
+                    continue
+            if row.embedding_sealed is None or row.embedding_model != embedding_model:
+                continue
+            aad = associated_data(
+                workspace_id=row.workspace_id,
+                scope=row.scope,
+                owner_user_id=row.owner_user_id,
+                record="tombstone",
+                record_id=row.id,
+                field="embedding",
+            )
+            try:
+                embedded.append(OpenedTombstone(row.id, unpack_embedding(open_sealed(key, row.embedding_sealed, aad))))
+            except SealedValueError:
+                UNOPENED_ROWS.labels(table="memory_tombstones").inc()
+        return ForgottenMarks(same_text, embedded)
 
     async def recallable(
         self, workspace_id: uuid.UUID, *, member_id: uuid.UUID, include_workspace: bool, include_external: bool
