@@ -556,6 +556,17 @@ POST /api/v1/workspaces/{workspace_id}/activation/dismiss       # dashboard-only
 GET /api/v1/workspaces/{workspace_id}/code-execution-policy                  # dashboard-only
 PUT /api/v1/workspaces/{workspace_id}/code-execution-policy                  # dashboard-only
 DELETE /api/v1/workspaces/{workspace_id}/code-execution-policy               # dashboard-only
+# A workspace's memory switches, the proposals held for review, and erasing what
+# it holds, are its managers' to set from the dashboard, as an organization's
+# switch is its owners'.
+GET /api/v1/workspaces/{workspace_id}/memory                                 # dashboard-only
+PUT /api/v1/workspaces/{workspace_id}/memory                                 # dashboard-only
+DELETE /api/v1/workspaces/{workspace_id}/memory                              # dashboard-only
+GET /api/v1/workspaces/{workspace_id}/memory/review                          # dashboard-only
+POST /api/v1/workspaces/{workspace_id}/memory/review/{proposal_id}/approve   # dashboard-only
+POST /api/v1/workspaces/{workspace_id}/memory/review/{proposal_id}/discard   # dashboard-only
+GET /api/v1/organizations/me/memory                                          # dashboard-only
+PUT /api/v1/organizations/me/memory                                          # dashboard-only
 # Which hosted providers, and which of their models, a workspace keeps: the same
 # administrator-side surface. An SDK caller sees its effect as a 403 or a model
 # missing from `/models`, never the row.

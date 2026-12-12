@@ -96,7 +96,7 @@ from gateway.api.routes._attempts import (
 )
 from gateway.api.routes._guardrail_answers import finish_result, guarded_stream
 from gateway.api.routes._guardrail_targets import RequestTarget
-from gateway.api.routes._guardrails import RequestGuardrails, deployment_guardrails_url
+from gateway.api.routes._guardrails import RequestGuardrails
 from gateway.api.routes._helpers import (
     GUARDRAILS_RESULT_HEADER,
     country_gate_for,
@@ -274,7 +274,7 @@ from gateway.services.guardrail_catalog import (
     refused_arguments,
     tenant_arguments,
 )
-from gateway.services.guardrails import InProcessGuardrail
+from gateway.services.guardrails import InProcessGuardrail, deployment_guardrails_url
 from gateway.services.inference import (
     BlockedCaller,
     Claimed,

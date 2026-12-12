@@ -11362,6 +11362,133 @@
         "title": "HealthCheckStatus",
         "type": "object"
       },
+      "HeldProposalPublic": {
+        "description": "A shared proposal waiting for an admin, what held it, and where it came from.",
+        "properties": {
+          "author_user_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The member whose agent proposed it.",
+            "title": "Author User Id"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "entry": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReviewedEntryPublic"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The entry it would change: the one it contradicts, the reviewed one it would replace, or the newer one it would replace. Approving it replaces this entry with it as a new version."
+          },
+          "expires_at": {
+            "description": "When it is deleted if nobody decides on it.",
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "fact",
+              "decision",
+              "procedure"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The model the proposing agent ran on.",
+            "title": "Model"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "policy",
+                  "conflict",
+                  "higher_trust",
+                  "guardrail",
+                  "model",
+                  "guardrail_unavailable",
+                  "forgotten",
+                  "older_than_target"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "policy: the workspace reviews every shared proposal; conflict: it contradicts an entry; higher_trust: an agent's change to an entry an admin reviewed; guardrail: a block mandate flagged it; guardrail_unavailable and model: a mandated guardrail, or the consolidation model, could not run; forgotten: it is alike to an entry the workspace forgot, and approving it lets it back; older_than_target: it would replace an entry with evidence observed before that entry's.",
+            "title": "Reason"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "trust": {
+            "enum": [
+              "reviewed",
+              "agent",
+              "external"
+            ],
+            "title": "Trust",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "text",
+          "kind",
+          "trust",
+          "reason",
+          "author_user_id",
+          "session_id",
+          "model",
+          "created_at",
+          "expires_at",
+          "entry"
+        ],
+        "title": "HeldProposalPublic",
+        "type": "object"
+      },
       "HostedAvailableModelsPublic": {
         "description": "What the provider says it serves on the stored credential.\n\nFailure is a field rather than a status: an unreachable upstream, or a\nprovider with no model listing, is an answer about the provider rather than\nabout this request, and the form still has to render a plain text box when\nthe list cannot be fetched.",
         "properties": {
@@ -16827,6 +16954,28 @@
         "title": "MemberWorkspacePlacementPublic",
         "type": "object"
       },
+      "MemoryReviewQueuePublic": {
+        "description": "A workspace's shared proposals waiting for an admin, oldest first. A member's own are never listed.",
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/HeldProposalPublic"
+            },
+            "title": "Data",
+            "type": "array"
+          }
+        },
+        "required": [
+          "data",
+          "count"
+        ],
+        "title": "MemoryReviewQueuePublic",
+        "type": "object"
+      },
       "Message": {
         "description": "A human-readable acknowledgment for an operation with nothing to return.",
         "properties": {
@@ -20160,6 +20309,12 @@
             "title": "Applies To All Workspaces",
             "type": "boolean"
           },
+          "applies_to_memory": {
+            "default": true,
+            "description": "True also runs this over what agents propose to agent memory in those workspaces, before it is kept; false checks requests only",
+            "title": "Applies To Memory",
+            "type": "boolean"
+          },
           "credential": {
             "anyOf": [
               {
@@ -20551,6 +20706,10 @@
             "title": "Applies To All Workspaces",
             "type": "boolean"
           },
+          "applies_to_memory": {
+            "title": "Applies To Memory",
+            "type": "boolean"
+          },
           "created_at": {
             "title": "Created At",
             "type": "string"
@@ -20661,6 +20820,7 @@
           "enabled",
           "applies_to_all_workspaces",
           "workspace_ids",
+          "applies_to_memory",
           "created_at",
           "updated_at"
         ],
@@ -20749,6 +20909,10 @@
         "properties": {
           "applies_to_all_workspaces": {
             "title": "Applies To All Workspaces",
+            "type": "boolean"
+          },
+          "applies_to_memory": {
+            "title": "Applies To Memory",
             "type": "boolean"
           },
           "credential": {
@@ -21041,6 +21205,46 @@
           "organization"
         ],
         "title": "OrganizationMembershipContextPublic",
+        "type": "object"
+      },
+      "OrganizationMemoryPublic": {
+        "description": "An organization's memory switch. Memory runs in a workspace while this, and the workspace's, are on.",
+        "properties": {
+          "deployment_enabled": {
+            "description": "Whether this deployment offers memory at all.",
+            "title": "Deployment Enabled",
+            "type": "boolean"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "organization_id": {
+            "format": "uuid",
+            "title": "Organization Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "organization_id",
+          "deployment_enabled",
+          "enabled"
+        ],
+        "title": "OrganizationMemoryPublic",
+        "type": "object"
+      },
+      "OrganizationMemoryUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "title": "OrganizationMemoryUpdate",
         "type": "object"
       },
       "OrganizationModelPricingCreate": {
@@ -26108,6 +26312,48 @@
           "input"
         ],
         "title": "ResponsesRequest",
+        "type": "object"
+      },
+      "ReviewedEntryPublic": {
+        "description": "The entry a held proposal would change, as it reads now.",
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "observed_at": {
+            "description": "When the evidence it rests on was observed.",
+            "format": "date-time",
+            "title": "Observed At",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "trust": {
+            "enum": [
+              "reviewed",
+              "agent",
+              "external"
+            ],
+            "title": "Trust",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "text",
+          "version",
+          "trust",
+          "observed_at"
+        ],
+        "title": "ReviewedEntryPublic",
         "type": "object"
       },
       "RotateMasterKeyRequest": {
@@ -35880,6 +36126,198 @@
           "count"
         ],
         "title": "WorkspaceMembersPublic",
+        "type": "object"
+      },
+      "WorkspaceMemoryErased": {
+        "properties": {
+          "entries": {
+            "title": "Entries",
+            "type": "integer"
+          },
+          "keys": {
+            "title": "Keys",
+            "type": "integer"
+          },
+          "proposals": {
+            "title": "Proposals",
+            "type": "integer"
+          },
+          "reads": {
+            "title": "Reads",
+            "type": "integer"
+          },
+          "tombstones": {
+            "title": "Tombstones",
+            "type": "integer"
+          },
+          "workspace_id": {
+            "format": "uuid",
+            "title": "Workspace Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace_id",
+          "entries",
+          "proposals",
+          "reads",
+          "keys",
+          "tombstones"
+        ],
+        "title": "WorkspaceMemoryErased",
+        "type": "object"
+      },
+      "WorkspaceMemoryPublic": {
+        "description": "A workspace's memory switches, what the deployment allows, and how much the workspace holds.",
+        "properties": {
+          "deployment_enabled": {
+            "description": "Whether this deployment offers memory at all.",
+            "title": "Deployment Enabled",
+            "type": "boolean"
+          },
+          "deployment_retention_days": {
+            "title": "Deployment Retention Days",
+            "type": "integer"
+          },
+          "enabled": {
+            "description": "Memory on for this workspace: each member's own entries.",
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "entries": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "Entry versions the workspace holds, by status.",
+            "title": "Entries",
+            "type": "object"
+          },
+          "hide_external": {
+            "description": "Keep entries resting on outside content out of what members search.",
+            "title": "Hide External",
+            "type": "boolean"
+          },
+          "organization_enabled": {
+            "description": "Whether the workspace's organization has memory on.",
+            "title": "Organization Enabled",
+            "type": "boolean"
+          },
+          "proposals_held": {
+            "description": "Shared proposals waiting for an admin's review.",
+            "title": "Proposals Held",
+            "type": "integer"
+          },
+          "proposals_waiting": {
+            "description": "Proposals the consolidator has not decided yet, those an admin approved included.",
+            "title": "Proposals Waiting",
+            "type": "integer"
+          },
+          "retention_days": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Days an unused entry is kept; null keeps the deployment's.",
+            "title": "Retention Days"
+          },
+          "tombstone_days": {
+            "description": "Days a forgotten entry keeps the same fact, proposed again, from coming back without an admin.",
+            "title": "Tombstone Days",
+            "type": "integer"
+          },
+          "workspace_id": {
+            "format": "uuid",
+            "title": "Workspace Id",
+            "type": "string"
+          },
+          "workspace_scope_enabled": {
+            "description": "The memory every member's agents share.",
+            "title": "Workspace Scope Enabled",
+            "type": "boolean"
+          },
+          "write_policy": {
+            "description": "auto keeps what the consolidator decides; review holds every shared proposal for an admin.",
+            "enum": [
+              "auto",
+              "review"
+            ],
+            "title": "Write Policy",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace_id",
+          "deployment_enabled",
+          "organization_enabled",
+          "enabled",
+          "workspace_scope_enabled",
+          "write_policy",
+          "hide_external",
+          "retention_days",
+          "deployment_retention_days",
+          "tombstone_days",
+          "entries",
+          "proposals_waiting",
+          "proposals_held"
+        ],
+        "title": "WorkspaceMemoryPublic",
+        "type": "object"
+      },
+      "WorkspaceMemoryUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "hide_external": {
+            "default": false,
+            "title": "Hide External",
+            "type": "boolean"
+          },
+          "retention_days": {
+            "anyOf": [
+              {
+                "maximum": 3650.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retention Days"
+          },
+          "tombstone_days": {
+            "default": 90,
+            "maximum": 3650.0,
+            "minimum": 1.0,
+            "title": "Tombstone Days",
+            "type": "integer"
+          },
+          "workspace_scope_enabled": {
+            "default": false,
+            "title": "Workspace Scope Enabled",
+            "type": "boolean"
+          },
+          "write_policy": {
+            "default": "review",
+            "enum": [
+              "auto",
+              "review"
+            ],
+            "title": "Write Policy",
+            "type": "string"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "title": "WorkspaceMemoryUpdate",
         "type": "object"
       },
       "WorkspaceProviderKeyOverridePublic": {
@@ -52046,6 +52484,84 @@
         "summary": "List Caller Organization Memberships",
         "tags": [
           "organizations"
+        ]
+      }
+    },
+    "/api/v1/organizations/me/memory": {
+      "get": {
+        "description": "The caller's organization's memory switch. Its owners and admins only.",
+        "operationId": "memory-get_organization_memory",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrganizationMemoryPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Get Organization Memory",
+        "tags": [
+          "memory"
+        ]
+      },
+      "put": {
+        "description": "Turn memory on or off for every workspace of the caller's organization. Off deletes nothing.\n\nOn lets each workspace's managers turn it on for their workspace; off stops recall in all of them at once.",
+        "operationId": "memory-set_organization_memory",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OrganizationMemoryUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrganizationMemoryPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Set Organization Memory",
+        "tags": [
+          "memory"
         ]
       }
     },
@@ -70521,6 +71037,329 @@
         "summary": "Add Workspace Member",
         "tags": [
           "workspaces"
+        ]
+      }
+    },
+    "/api/v1/workspaces/{workspace_id}/memory": {
+      "delete": {
+        "description": "Delete everything a workspace's memory holds, and the data keys it was sealed under.\n\nWith the keys gone, nothing deleted opens from a backup either. The switches stay as they were.",
+        "operationId": "memory-erase_workspace_memory",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceMemoryErased"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Erase Workspace Memory",
+        "tags": [
+          "memory"
+        ]
+      },
+      "get": {
+        "description": "A workspace's memory switches and how much it holds. An organization owner/admin, or this workspace's.",
+        "operationId": "memory-get_workspace_memory",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceMemoryPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Get Workspace Memory",
+        "tags": [
+          "memory"
+        ]
+      },
+      "put": {
+        "description": "Set a workspace's memory switches. Turning memory off stops it at once and deletes nothing.\n\nAn organization owner/admin, or an owner/admin of this workspace, may.",
+        "operationId": "memory-set_workspace_memory",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkspaceMemoryUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceMemoryPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Set Workspace Memory",
+        "tags": [
+          "memory"
+        ]
+      }
+    },
+    "/api/v1/workspaces/{workspace_id}/memory/review": {
+      "get": {
+        "description": "The workspace's shared proposals the consolidator held for an admin, oldest first, opened.\n\nThe same managers as the switches. A member's own proposals are never listed, nor held.",
+        "operationId": "memory-get_memory_review_queue",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryReviewQueuePublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Get Memory Review Queue",
+        "tags": [
+          "memory"
+        ]
+      }
+    },
+    "/api/v1/workspaces/{workspace_id}/memory/review/{proposal_id}/approve": {
+      "post": {
+        "description": "Vouch for a held proposal: the consolidator's next pass applies it as reviewed.\n\nNeither the review policy nor a mandated guardrail holds it again. One held over an entry, a conflict or a\nchange to a reviewed entry, replaces that entry as its next version.",
+        "operationId": "memory-approve_memory_proposal",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "proposal_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Proposal Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "The workspace has no shared proposal waiting for review by that id."
+          },
+          "422": {
+            "description": "It carries what memory never keeps, which no approval lets in."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Approve Memory Proposal",
+        "tags": [
+          "memory"
+        ]
+      }
+    },
+    "/api/v1/workspaces/{workspace_id}/memory/review/{proposal_id}/discard": {
+      "post": {
+        "description": "Delete a held proposal. It cannot be undone.",
+        "operationId": "memory-discard_memory_proposal",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "proposal_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Proposal Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "The workspace has no shared proposal waiting for review by that id."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Discard Memory Proposal",
+        "tags": [
+          "memory"
         ]
       }
     },

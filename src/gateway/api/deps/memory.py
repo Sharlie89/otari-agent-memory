@@ -1,0 +1,91 @@
+"""How a request reaches agent memory: its service, built on the request's Unit of Work."""
+
+from datetime import timedelta
+from typing import Annotated
+
+from fastapi import Depends, Request
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from gateway.api.deps._base import ContainerDep, get_config, get_container, get_unit_of_work
+from gateway.container import Container
+from gateway.core.config import GatewayConfig
+from gateway.core.database import get_db
+from gateway.core.unit_of_work import UnitOfWork
+from gateway.ports.content_key_port import ContentKeyPort
+from gateway.ports.model_provider_port import ModelProviderPort
+from gateway.repositories.memory import MemoryRepositories
+from gateway.services.memory import MemoryModels, MemoryService, RecallVectors, WorkspaceKeys
+from gateway.services.tenancy import ManagerChecks, OrganizationService
+from gateway.services.tenancy.organization_guardrail_service import MemoryMandates
+from gateway.services.usage_and_telemetry import MemoryUsageMeter
+
+
+def memory_keys_for(config: GatewayConfig, keys: ContentKeyPort | None) -> WorkspaceKeys:
+    """The workspaces' memory data keys over ``keys``, rotated as the deployment says."""
+    return WorkspaceKeys(keys, rotation=timedelta(days=config.memory_key_rotation_days))
+
+
+def build_memory_service(
+    uow: UnitOfWork,
+    config: GatewayConfig,
+    keys: WorkspaceKeys,
+    container: Container,
+    db: AsyncSession | None = None,
+    *,
+    recall_vectors: RecallVectors | None = None,
+) -> MemoryService:
+    """Build the memory service on a request's Unit of Work, or the consolidator's own.
+
+    ``container`` serves the hosted providers memory's models may run on, read on the same Unit of Work.
+    ``db`` is the request's session, for the management checks; the consolidator has no caller to check.
+    ``recall_vectors`` is the process's opened embeddings, shared by every search and dropped on erasure.
+    """
+    managers = ManagerChecks(db, OrganizationService(db, membership_listener=None)) if db is not None else None
+    return MemoryService(
+        uow,
+        MemoryRepositories.on(uow),
+        keys,
+        MemoryModels(config, container.resolve(ModelProviderPort, db, uow=uow)),
+        MemoryUsageMeter(uow),
+        config,
+        managers,
+        recall_vectors=recall_vectors,
+        guardrails=MemoryMandates(config),
+    )
+
+
+def get_memory_keys(request: Request) -> WorkspaceKeys:
+    """This app's memory data keys, built on first use and held for every request, so opened keys are shared."""
+    keys: WorkspaceKeys | None = getattr(request.app.state, "memory_keys", None)
+    if keys is None:
+        config: GatewayConfig = request.app.state.config
+        keys = memory_keys_for(config, get_container(request).resolve(ContentKeyPort, None))
+        request.app.state.memory_keys = keys
+    return keys
+
+
+def get_recall_vectors(request: Request) -> RecallVectors | None:
+    """This app's opened entry embeddings, held for every request; None where the deployment holds none."""
+    config: GatewayConfig = request.app.state.config
+    if not config.memory_recall_cache:
+        return None
+    held: RecallVectors | None = getattr(request.app.state, "memory_recall_vectors", None)
+    if held is None:
+        held = RecallVectors()
+        request.app.state.memory_recall_vectors = held
+    return held
+
+
+def get_memory_service(
+    uow: Annotated[UnitOfWork, Depends(get_unit_of_work)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    config: Annotated[GatewayConfig, Depends(get_config)],
+    keys: Annotated[WorkspaceKeys, Depends(get_memory_keys)],
+    container: ContainerDep,
+    recall_vectors: Annotated[RecallVectors | None, Depends(get_recall_vectors)],
+) -> MemoryService:
+    """The request's memory service. The consolidator builds its own through ``build_memory_service``."""
+    return build_memory_service(uow, config, keys, container, db, recall_vectors=recall_vectors)
+
+
+MemoryServiceDep = Annotated[MemoryService, Depends(get_memory_service)]

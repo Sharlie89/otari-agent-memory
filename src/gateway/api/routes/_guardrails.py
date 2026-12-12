@@ -27,7 +27,6 @@ from fastapi import HTTPException, Response, status
 
 from gateway.api.routes._guardrail_targets import AnswerPart, RequestTarget
 from gateway.api.routes._helpers import GUARDRAILS_RESULT_HEADER
-from gateway.core.env import otari_env
 from gateway.core.error_codes import (
     GUARDRAIL_NOT_CONFIGURED,
     GUARDRAIL_UNAVAILABLE,
@@ -46,6 +45,7 @@ from gateway.services.guardrails import (
     cached_result,
     check_guardrail_urls,
     check_identity,
+    deployment_guardrails_url,
     readable_score,
     remember_result,
     run_input_guardrails,
@@ -105,11 +105,6 @@ class _Content:
         return self.new or self.withheld
 
 
-def deployment_guardrails_url(config: GatewayConfig | None) -> str | None:
-    """The operator's guardrails service, where an entry with no ``url`` of its own is sent, or None."""
-    return (config.guardrails_url if config is not None else None) or otari_env("GUARDRAILS_URL") or None
-
-
 class RequestGuardrails:
     """One request's guardrails, run over each piece of content at each point of its lifecycle.
 
@@ -156,9 +151,6 @@ class RequestGuardrails:
         self._mandated = frozenset(mandated or ())
         self._in_process = in_process or {}
         self._trace = trace
-        # Effective guardrails URL: dashboard override / config / env, falling back to
-        # the env var when no config is threaded in (e.g. unit tests). A dashboard
-        # override mutates config, so it hot-applies on the next request.
         self._default_url = deployment_guardrails_url(config)
         self._unsafe: Mapping[str, UnsafeURLError] | None = None
         self._reported: list[GuardrailResult] = []

@@ -57,6 +57,7 @@ from gateway.main import (
     _under as _main_under,
 )
 from gateway.models.usage import DECISIONS_ENDPOINT, PLAYGROUND_USAGE_ENDPOINT
+from gateway.services.memory import _models as memory_models
 from gateway.services.providers import TinfoilRelay
 
 # App-level paths that deliberately stay at the origin root. Each has a reason
@@ -287,6 +288,9 @@ FROZEN_LABELS = frozenset(
         videos.USAGE_ENDPOINT,
         videos.USAGE_ENDPOINT_COMPLETED,
         PLAYGROUND_USAGE_ENDPOINT,
+        # Memory's own model calls, recorded as side calls of their workspace.
+        memory_models.EMBEDDING_ENDPOINT,
+        memory_models.CONSOLIDATION_ENDPOINT,
     }
 )
 # OpenAI's Batch API names the operation each line runs by OpenAI's own path,

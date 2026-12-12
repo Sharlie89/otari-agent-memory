@@ -1,0 +1,1060 @@
+"""The memory domain's one service: what agents search, propose, confirm, flag and forget, and the consolidator.
+
+No model is called inside a Unit of Work block, so a slow provider never holds
+a transaction open: each use case reads in one block, calls its model, and
+writes in another.
+"""
+
+import uuid
+from collections.abc import Callable, Collection, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Literal, Protocol
+
+from gateway.core.config import GatewayConfig
+from gateway.core.database import DATABASE_ERRORS, describe_database_error
+from gateway.core.unit_of_work import UnitOfWork
+from gateway.exceptions.memory_exceptions import (
+    MemoryApprovalRefusedError,
+    MemoryEntryNotCurrentError,
+    MemoryEntryNotFoundError,
+    MemoryModelUnavailableError,
+    MemoryOffError,
+    MemoryProposalNotFoundError,
+    MemoryReadOnlyError,
+    MemoryRefusedError,
+    MemoryTooLongError,
+    MemoryWriteScopeMissingError,
+    NotYoursToForgetError,
+    WorkspaceScopeOffError,
+)
+from gateway.log_config import logger
+from gateway.models.memory import (
+    MemoryKind,
+    MemoryReviewReason,
+    MemoryScope,
+    MemoryStatus,
+    MemoryTrust,
+    MemoryWritePolicy,
+)
+from gateway.models.tenancy import User
+from gateway.repositories.memory import MemoryRepositories
+from gateway.services.memory._guardrails import GuardrailsUnavailableError, MandatedGuardrails, MemoryGuardrails
+from gateway.services.memory._keys import WorkspaceKeys
+from gateway.services.memory._lexical import QUERY_MAX_CHARS
+from gateway.services.memory._models import (
+    EMBEDDING_ENDPOINT,
+    Decision,
+    DecisionAction,
+    MemoryModelError,
+    MemoryModels,
+    ModelUse,
+    Note,
+)
+from gateway.services.memory._ranking import LocalMemoryRanking, RankedCandidate, RankOrder
+from gateway.services.memory._recall_vectors import RecallVectors
+from gateway.services.memory._scoring import INITIAL_CONFIDENCE, QUARANTINE_FLAGS, confidence, cosine, relevance
+from gateway.services.memory._screening import screen
+from gateway.services.memory._store import (
+    EntryDraft,
+    EntryStore,
+    OpenedEntry,
+    OpenedProposal,
+    OpenedTombstone,
+    ProposalDraft,
+    Provenance,
+    RankCandidate,
+)
+from gateway.services.memory._timing import timed
+
+SEARCH_LIMIT_MAX = 10
+HISTORY_LIMIT = 20
+# The statuses a confirm or flag may move: a quarantined entry comes back once its flags are outweighed.
+_SIGNALLED_STATUSES: frozenset[MemoryStatus] = frozenset({"active", "quarantined"})
+# Entries a proposal is compared with, and how alike one must be to count.
+NEIGHBOURS = 5
+COMPARE_FLOOR = 0.75
+# Without a consolidation model, a proposal this alike to an entry adds nothing.
+SAME_FLOOR = 0.95
+# How alike a proposal must be to an entry for the model's update or no_change of it to stand.
+REPLACE_FLOOR = 0.85
+# Days a forgotten entry's tombstone is kept where a workspace says nothing else.
+DEFAULT_TOMBSTONE_DAYS = 90
+# Passes a proposal may fail on a model, or on a mandated guardrail that could not run, before it waits for an
+# admin instead.
+MAX_ATTEMPTS = 5
+
+_TRUST_RANK: dict[MemoryTrust, int] = {"external": 0, "agent": 1, "reviewed": 2}
+
+FlagReason = Literal["wrong", "stale", "duplicate", "unsafe"]
+
+
+class WorkspaceManagers(Protocol):
+    """Who may change memory's switches: an organization's owners and admins, and a workspace's own.
+
+    Tenancy implements it with the checks every workspace policy uses.
+    """
+
+    async def require_manager(self, user: User, workspace_id: uuid.UUID) -> uuid.UUID:
+        """The workspace's organization, unless ``user`` does not manage it; one they cannot see reads as missing."""
+        ...
+
+    async def require_organization_manager(self, user: User) -> uuid.UUID:
+        """The caller's active organization, unless they are not one of its owners or admins."""
+        ...
+
+
+class MemoryMeter(Protocol):
+    """Where memory's model calls are recorded as its workspace's usage. The usage domain implements it."""
+
+    async def record(self, workspace_id: uuid.UUID, api_key_id: str | None, use: ModelUse) -> None:
+        """Stage one call in the open block."""
+        ...
+
+
+@dataclass(frozen=True)
+class MemoryCaller:
+    """Who is asking, as their credential names them: never as a tool argument says."""
+
+    workspace_id: uuid.UUID
+    member_id: uuid.UUID
+    is_manager: bool
+    can_write: bool = True
+    # Whether the caller's API key holds memory:write; its role may allow a change its key does not.
+    key_may_write: bool = True
+    api_key_id: str | None = None
+    session_id: str | None = None
+    model: str | None = None
+
+
+@dataclass(frozen=True)
+class Recalled:
+    """One search result and what it was ranked by."""
+
+    entry: OpenedEntry
+    relevance: float
+
+
+@dataclass(frozen=True)
+class EntryWithHistory:
+    entry: OpenedEntry
+    versions: list[OpenedEntry]
+
+
+@dataclass(frozen=True)
+class SignalReceipt:
+    entry_id: uuid.UUID
+    confidence: float
+    status: MemoryStatus
+
+
+@dataclass(frozen=True)
+class Swept:
+    """What one retention pass deleted from a workspace."""
+
+    entries: int
+    proposals: int
+    reads: int
+    keys: int
+    tombstones: int = 0
+
+
+@dataclass(frozen=True)
+class OrganizationMemory:
+    organization_id: uuid.UUID
+    enabled: bool
+
+
+@dataclass(frozen=True)
+class WorkspaceMemory:
+    """A workspace's memory switches, its organization's, and how much it holds."""
+
+    workspace_id: uuid.UUID
+    organization_enabled: bool
+    enabled: bool
+    workspace_scope_enabled: bool
+    write_policy: MemoryWritePolicy
+    hide_external: bool
+    retention_days: int | None
+    tombstone_days: int
+    entries: dict[str, int]
+    # Proposals the consolidator has yet to decide, those an admin approved included; and the shared ones it held
+    # for an admin, which the review queue lists.
+    proposals_waiting: int
+    proposals_held: int
+
+
+@dataclass(frozen=True)
+class HeldProposal:
+    """A shared proposal waiting for an admin, opened, with when it is deleted undecided and the entry it would change.
+
+    ``entry`` is the entry the consolidator named: the one it contradicts, or the reviewed one it would replace.
+    None where it named none, or that entry is gone.
+    """
+
+    proposal: OpenedProposal
+    expires_at: datetime
+    entry: OpenedEntry | None
+
+
+@dataclass(frozen=True)
+class SwitchChange:
+    enabled: bool
+    workspace_scope_enabled: bool
+    write_policy: MemoryWritePolicy
+    hide_external: bool
+    retention_days: int | None
+    tombstone_days: int = DEFAULT_TOMBSTONE_DAYS
+
+
+@dataclass(frozen=True)
+class _Switches:
+    """A workspace's memory switches, read once and held past the block that read them."""
+
+    workspace_scope: bool
+    hide_external: bool
+    write_policy: MemoryWritePolicy
+    organization_id: uuid.UUID
+    tombstone_days: int = DEFAULT_TOMBSTONE_DAYS
+
+
+class MemoryService:
+    """Store what agents propose and what the consolidator keeps, sealed, and open what a member may recall."""
+
+    def __init__(
+        self,
+        uow: UnitOfWork,
+        repos: MemoryRepositories,
+        keys: WorkspaceKeys,
+        models: MemoryModels,
+        meter: MemoryMeter,
+        config: GatewayConfig,
+        managers: WorkspaceManagers | None,
+        *,
+        recall_vectors: RecallVectors | None = None,
+        guardrails: MemoryGuardrails | None = None,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        self._uow = uow
+        self._repos = repos
+        self._store = EntryStore(repos, keys)
+        self._models = models
+        self._meter = meter
+        self._config = config
+        self._managers = managers
+        # Ranking in this process, over the embeddings it opened and shares with every search of the process
+        # (``recall_vectors``; None opens them each time).
+        self._ranking = LocalMemoryRanking(uow, self._store, recall_vectors)
+        # The guardrails the organization mandates, run over each proposal; None runs none.
+        self._guardrails = guardrails
+        self._keys = keys
+        self._now = now
+
+    # -- What agents call ---------------------------------------------------
+
+    async def search(
+        self,
+        caller: MemoryCaller,
+        query: str,
+        *,
+        limit: int,
+        kinds: Collection[MemoryKind] | None = None,
+        since: datetime | None = None,
+        until: datetime | None = None,
+    ) -> list[Recalled]:
+        """The entries the caller may recall that best match ``query``, best first.
+
+        ``kinds`` keeps only entries of those kinds, and ``since``/``until`` only versions created in that window,
+        both ends included. They narrow what is listed before it is ranked.
+
+        Raises:
+            MemoryOffError: the workspace has not turned memory on.
+            MemoryModelUnavailableError: the query could not be embedded.
+        """
+        async with self._uow:
+            switches = await self._switches(caller.workspace_id)
+        with timed("embed"):
+            [vector] = await self._embed([query], caller.workspace_id, caller.api_key_id)
+        model = self._models.embedding_model
+        if model is None:
+            return []
+        with timed("list"):
+            async with self._uow:
+                candidates = await self._store.recallable_refs(
+                    caller.workspace_id,
+                    member_id=caller.member_id,
+                    include_workspace=switches.workspace_scope,
+                    include_external=not switches.hide_external,
+                    embedding_model=model,
+                    kinds=kinds,
+                    created_from=since,
+                    created_until=until,
+                )
+        most = max(1, min(limit, SEARCH_LIMIT_MAX))
+        best = await self._rank(
+            caller.workspace_id, candidates, [vector], order="relevance", keep_top=most, texts=[query]
+        )
+        with timed("hand_over"):
+            async with self._uow:
+                opened = await self._store.opened(caller.workspace_id, [ranked.id for ranked in best[:most]])
+                found = [
+                    Recalled(opened[ranked.id], relevance(_score(ranked), ranked.confidence))
+                    for ranked in best[:most]
+                    if ranked.id in opened
+                ]
+                await self._record_read(caller, "memory_search", [recalled.entry.id for recalled in found])
+        return found
+
+    async def get(self, caller: MemoryCaller, entry_id: uuid.UUID) -> EntryWithHistory:
+        """One entry the caller may recall, with the versions it replaced.
+
+        Raises:
+            MemoryOffError: the workspace has not turned memory on.
+            MemoryEntryNotFoundError: the caller may recall no entry by that id.
+        """
+        async with self._uow:
+            switches = await self._switches(caller.workspace_id)
+            entry = await self._visible_entry(caller, switches, entry_id)
+            versions = await self._store.history(caller.workspace_id, entry, limit=HISTORY_LIMIT)
+            await self._record_read(caller, "memory_get", [entry.id, *(version.id for version in versions)])
+        return EntryWithHistory(entry, versions)
+
+    async def propose(
+        self, caller: MemoryCaller, *, text: str, kind: MemoryKind, scope: MemoryScope, external: bool
+    ) -> uuid.UUID:
+        """Store one proposal for the consolidator; its id. Nothing becomes memory until it is decided.
+
+        Raises:
+            MemoryReadOnlyError: the caller is a workspace viewer.
+            MemoryTooLongError: the text is longer than memory keeps.
+            MemoryRefusedError: the text carries a credential or personal data.
+            MemoryOffError: the workspace has not turned memory on.
+            WorkspaceScopeOffError: the proposal is for the shared memory, which the workspace has off.
+            MemorySealingUnavailableError: no data key could be had, so nothing was stored.
+        """
+        _require_write(caller)
+        text = text.strip()
+        if len(text) > self._config.memory_entry_max_length:
+            raise MemoryTooLongError(self._config.memory_entry_max_length)
+        finding = screen(text)
+        if finding is not None:
+            raise MemoryRefusedError(finding)
+        async with self._uow:
+            switches = await self._switches(caller.workspace_id)
+            if scope == "workspace" and not switches.workspace_scope:
+                raise WorkspaceScopeOffError
+            return await self._store.write_proposal(
+                ProposalDraft(
+                    workspace_id=caller.workspace_id,
+                    scope=scope,
+                    owner_user_id=caller.member_id if scope == "member" else None,
+                    kind=kind,
+                    trust="external" if external else "agent",
+                    text=text,
+                    provenance=Provenance(
+                        author_user_id=caller.member_id,
+                        api_key_id=caller.api_key_id,
+                        session_id=caller.session_id,
+                        model=caller.model,
+                    ),
+                    observed_at=self._now(),
+                )
+            )
+
+    async def confirm(self, caller: MemoryCaller, entry_id: uuid.UUID) -> SignalReceipt:
+        """Say an entry held up in use. A member counts once per entry, whatever they said before.
+
+        Raises:
+            MemoryOffError: the workspace has not turned memory on.
+            MemoryEntryNotFoundError: the caller may recall no entry by that id.
+            MemoryEntryNotCurrentError: the entry is an earlier version or has been retired.
+        """
+        return await self._signal(caller, entry_id, "confirm", None)
+
+    async def flag(self, caller: MemoryCaller, entry_id: uuid.UUID, reason: FlagReason) -> SignalReceipt:
+        """Say an entry is wrong or stale. Flagged by enough members, it leaves recall for an admin to look at.
+
+        Raises:
+            MemoryOffError: the workspace has not turned memory on.
+            MemoryEntryNotFoundError: the caller may recall no entry by that id.
+            MemoryEntryNotCurrentError: the entry is an earlier version or has been retired.
+        """
+        return await self._signal(caller, entry_id, "flag", reason)
+
+    async def forget(self, caller: MemoryCaller, entry_id: uuid.UUID) -> int:
+        """Delete an entry and every version it replaced; how many versions went.
+
+        Its author, its owner, or a workspace manager for a workspace entry, may. Each version leaves a tombstone,
+        its embedding alone, for the workspace's ``tombstone_days``, so the same fact proposed again does not come
+        straight back: see :meth:`_consolidate_one`.
+
+        Raises:
+            MemoryOffError: the workspace has not turned memory on.
+            MemoryEntryNotFoundError: the caller may recall no entry by that id.
+            NotYoursToForgetError: the caller may recall it but not remove it.
+            MemorySealingUnavailableError: a version's own data key no longer opens and no current one could be
+                had, so nothing was deleted.
+        """
+        _require_write(caller)
+        async with self._uow:
+            switches = await self._switches(caller.workspace_id)
+            entry = await self._visible_entry(caller, switches, entry_id)
+            allowed = caller.member_id in (entry.author_user_id, entry.owner_user_id) or (
+                caller.is_manager and entry.scope == "workspace"
+            )
+            if not allowed:
+                raise NotYoursToForgetError
+            versions = await self._store.history(caller.workspace_id, entry, limit=10_000)
+            now = self._now()
+            await self._store.write_tombstones(
+                caller.workspace_id,
+                [entry, *versions],
+                at=now,
+                expires_at=now + timedelta(days=switches.tombstone_days),
+            )
+            return await self._repos.entries.delete_versions(
+                caller.workspace_id, [entry.id, *(version.id for version in versions)]
+            )
+
+    async def _rank(
+        self,
+        workspace_id: uuid.UUID,
+        candidates: Sequence[RankCandidate],
+        queries: Sequence[Sequence[float]],
+        *,
+        order: RankOrder,
+        keep_top: int,
+        keep_above: float | None = None,
+        texts: Sequence[str] | None = None,
+    ) -> list[RankedCandidate]:
+        """Rank in this process, with the lexical lane over ``texts`` where the deployment runs it."""
+        lexical = [text[-QUERY_MAX_CHARS:] for text in texts] if texts and self._config.memory_lexical_search else None
+        with timed("rank"):
+            return await self._ranking.rank(
+                workspace_id,
+                candidates,
+                queries,
+                order=order,
+                keep_top=keep_top,
+                keep_above=keep_above,
+                texts=lexical,
+            )
+
+    # -- What workspace managers call ----------------------------------------
+
+    async def organization_memory(self, user: User) -> OrganizationMemory:
+        """The caller's organization's switch. Its owners and admins only."""
+        organization_id = await self._managers_or_fail().require_organization_manager(user)
+        async with self._uow:
+            return OrganizationMemory(organization_id, await self._repos.organizations.enabled(organization_id))
+
+    async def change_organization_switch(self, user: User, *, enabled: bool) -> OrganizationMemory:
+        """Turn memory on or off for every workspace of the caller's organization. Off deletes nothing.
+
+        On lets each workspace's managers turn it on for their workspace; off stops recall in all of them at once.
+        """
+        organization_id = await self._managers_or_fail().require_organization_manager(user)
+        async with self._uow:
+            await self._repos.organizations.put(organization_id, enabled=enabled)
+        logger.info("Memory was turned %s for organization %s", "on" if enabled else "off", organization_id)
+        return OrganizationMemory(organization_id, enabled)
+
+    async def workspace_memory(self, user: User, workspace_id: uuid.UUID) -> WorkspaceMemory:
+        """The workspace's switches and what it holds. Reading them takes the same role as changing them."""
+        organization_id = await self._managers_or_fail().require_manager(user, workspace_id)
+        async with self._uow:
+            return await self._workspace_memory(workspace_id, organization_id)
+
+    async def change_switches(self, user: User, workspace_id: uuid.UUID, change: SwitchChange) -> WorkspaceMemory:
+        """Set the workspace's switches. Turning memory off stops recall at once and deletes nothing.
+
+        A workspace can be switched on while its organization has memory off; it runs once both are on.
+        """
+        organization_id = await self._managers_or_fail().require_manager(user, workspace_id)
+        async with self._uow:
+            await self._repos.settings.put(
+                workspace_id,
+                organization_id=organization_id,
+                enabled=change.enabled,
+                workspace_scope_enabled=change.workspace_scope_enabled,
+                write_policy=change.write_policy,
+                hide_external=change.hide_external,
+                retention_days=change.retention_days,
+                tombstone_days=change.tombstone_days,
+            )
+            return await self._workspace_memory(workspace_id, organization_id)
+
+    async def erase(self, user: User, workspace_id: uuid.UUID) -> Swept:
+        """Delete everything the workspace's memory holds, tombstones included, its data keys last.
+
+        With the keys gone, no backup taken before opens what was deleted. The switches stay as they were.
+        """
+        await self._managers_or_fail().require_manager(user, workspace_id)
+        async with self._uow:
+            entries = await self._repos.entries.delete_all(workspace_id)
+            proposals = await self._repos.proposals.delete_all(workspace_id)
+            reads = await self._repos.reads.delete_all(workspace_id)
+            tombstones = await self._repos.tombstones.delete_all(workspace_id)
+            keys = await self._repos.keys.delete_all(workspace_id)
+        self._keys.forget(keys)
+        await self._ranking.forget(workspace_id)
+        logger.info("Memory of workspace %s was erased by a manager", workspace_id)
+        return Swept(entries, proposals, reads, len(keys), tombstones)
+
+    # -- The review queue ---------------------------------------------------
+
+    async def review_queue(self, user: User, workspace_id: uuid.UUID) -> list[HeldProposal]:
+        """The workspace's shared proposals waiting for an admin, oldest first, with the entries they would change.
+
+        A member's own proposals are never listed: no admin reads a member's memory, so none is held for one.
+        """
+        await self._managers_or_fail().require_manager(user, workspace_id)
+        async with self._uow:
+            held = await self._store.held_proposals(workspace_id)
+            entries = await self._store.opened(
+                workspace_id, [proposal.review_entry_id for proposal in held if proposal.review_entry_id is not None]
+            )
+        max_age = timedelta(hours=self._config.memory_proposal_max_age_hours)
+        return [
+            HeldProposal(
+                proposal=proposal,
+                expires_at=proposal.created_at + max_age,
+                entry=entries.get(proposal.review_entry_id) if proposal.review_entry_id is not None else None,
+            )
+            for proposal in held
+        ]
+
+    async def approve(self, user: User, workspace_id: uuid.UUID, proposal_id: uuid.UUID) -> None:
+        """Vouch for a held shared proposal: it goes back to the consolidator as ``reviewed``.
+
+        Neither the review policy nor a mandated guardrail holds it again, and it outranks what agents wrote. One
+        held over an entry (a conflict, or a change to a reviewed entry) replaces that entry as its next version.
+        What memory never keeps is still refused, whoever vouches for it.
+
+        Raises:
+            MemoryProposalNotFoundError: the workspace has no shared proposal waiting for review by that id.
+            MemoryApprovalRefusedError: the text carries a credential or personal data.
+        """
+        await self._managers_or_fail().require_manager(user, workspace_id)
+        async with self._uow:
+            proposal = await self._store.held_proposal(workspace_id, proposal_id)
+            if proposal is None:
+                raise MemoryProposalNotFoundError
+            finding = screen(proposal.text)
+            if finding is not None:
+                raise MemoryApprovalRefusedError(finding)
+            if not await self._repos.proposals.approve(workspace_id, proposal_id):
+                raise MemoryProposalNotFoundError
+        logger.info(
+            "Memory proposal %s of workspace %s held for %s was approved by %s",
+            proposal_id,
+            workspace_id,
+            proposal.review_reason,
+            user.id,
+        )
+
+    async def discard(self, user: User, workspace_id: uuid.UUID, proposal_id: uuid.UUID) -> None:
+        """Delete a held shared proposal. Nothing of it is kept.
+
+        Raises:
+            MemoryProposalNotFoundError: the workspace has no shared proposal waiting for review by that id.
+        """
+        await self._managers_or_fail().require_manager(user, workspace_id)
+        async with self._uow:
+            if not await self._repos.proposals.remove_held(workspace_id, proposal_id, scope="workspace"):
+                raise MemoryProposalNotFoundError
+        logger.info("Memory proposal %s of workspace %s was discarded by %s", proposal_id, workspace_id, user.id)
+
+    def _managers_or_fail(self) -> WorkspaceManagers:
+        if self._managers is None:
+            msg = "this memory service was built without workspace management checks"
+            raise RuntimeError(msg)
+        return self._managers
+
+    async def _workspace_memory(self, workspace_id: uuid.UUID, organization_id: uuid.UUID) -> WorkspaceMemory:
+        settings = await self._repos.settings.of_workspace(workspace_id)
+        return WorkspaceMemory(
+            workspace_id=workspace_id,
+            organization_enabled=await self._repos.organizations.enabled(organization_id),
+            enabled=settings is not None and settings.enabled,
+            workspace_scope_enabled=settings is not None and settings.workspace_scope_enabled,
+            write_policy=settings.write_policy if settings is not None else "review",
+            hide_external=settings is not None and settings.hide_external,
+            retention_days=settings.retention_days if settings is not None else None,
+            tombstone_days=settings.tombstone_days if settings is not None else DEFAULT_TOMBSTONE_DAYS,
+            entries=await self._repos.entries.count_by_status(workspace_id),
+            proposals_waiting=await self._repos.proposals.count_pending(workspace_id),
+            proposals_held=await self._repos.proposals.count_held(workspace_id, scope="workspace"),
+        )
+
+    # -- Retention ----------------------------------------------------------
+
+    async def workspaces_with_settings(self) -> list[uuid.UUID]:
+        """Every workspace that has set its memory switches, on or off: what it stored is kept to its retention."""
+        async with self._uow:
+            return [settings.workspace_id for settings in await self._repos.settings.all()]
+
+    async def sweep(self, workspace_id: uuid.UUID) -> Swept:
+        """Delete what the workspace keeps past its retention, and the data keys that seal nothing any more.
+
+        Entries and their versions go once nobody has used them for the workspace's retention days, retired
+        entries at once, proposals once older than ``memory_proposal_max_age_hours``, read records after
+        ``memory_read_retention_days`` and tombstones once they expire.
+        """
+        now = self._now()
+        async with self._uow:
+            settings = await self._repos.settings.of_workspace(workspace_id)
+            days = settings.retention_days if settings is not None and settings.retention_days else None
+            entries = await self._repos.entries.delete_expired(
+                workspace_id, used_before=now - timedelta(days=days or self._config.memory_retention_days)
+            )
+            proposals = await self._repos.proposals.delete_older(
+                workspace_id, created_before=now - timedelta(hours=self._config.memory_proposal_max_age_hours)
+            )
+            reads = await self._repos.reads.delete_older(
+                workspace_id, read_before=now - timedelta(days=self._config.memory_read_retention_days)
+            )
+            tombstones = await self._repos.tombstones.delete_expired(workspace_id, now=now)
+            in_use = await self._repos.entries.key_ids_in_use(workspace_id)
+            in_use |= await self._repos.proposals.key_ids_in_use(workspace_id)
+            in_use |= await self._repos.tombstones.key_ids_in_use(workspace_id)
+            keys = await self._repos.keys.delete_unused(
+                workspace_id,
+                in_use=in_use,
+                made_before=now - timedelta(days=self._config.memory_key_rotation_days),
+            )
+        return Swept(entries, proposals, reads, keys, tombstones)
+
+    # -- The consolidator ---------------------------------------------------
+
+    async def workspaces_with_memory(self) -> list[uuid.UUID]:
+        """Every workspace that has memory on, and whose organization has it on too."""
+        async with self._uow:
+            workspaces = await self._repos.settings.enabled_workspaces()
+            organizations = await self._repos.organizations.enabled_among({org for _, org in workspaces})
+        return [workspace_id for workspace_id, organization_id in workspaces if organization_id in organizations]
+
+    async def consolidate(self, workspace_id: uuid.UUID, *, limit: int) -> int:
+        """Decide up to ``limit`` of the workspace's pending proposals; how many were decided.
+
+        The guardrails the organization mandates for the workspace are read once, and run over each proposal
+        before anything else is. A proposal whose model call fails, or that a mandate failing closed could not
+        check, is left for a later pass, and after ``MAX_ATTEMPTS`` waits for an admin; a member's own is
+        discarded instead. A proposal another replica decided first is skipped.
+        """
+        async with self._uow:
+            switches = await self._switches_if_on(workspace_id)
+            if switches is None:
+                return 0
+            proposals = await self._store.pending_proposals(workspace_id, limit=limit)
+        if not proposals:
+            return 0
+        try:
+            mandated = (
+                await self._guardrails.mandated(switches.organization_id, workspace_id)
+                if self._guardrails is not None
+                else None
+            )
+        except GuardrailsUnavailableError:
+            # Nothing is decided unchecked: each proposal waits for a later pass, as on a failed model call. One an
+            # admin approved is not checked, so it goes on.
+            for proposal in proposals:
+                if proposal.trust != "reviewed":
+                    await self._count_failed_pass(proposal, "guardrail_unavailable")
+            proposals = [proposal for proposal in proposals if proposal.trust == "reviewed"]
+            mandated = None
+        decided = 0
+        for proposal in proposals:
+            try:
+                decided += await self._consolidate_one(proposal, switches, mandated)
+            except (MemoryModelUnavailableError, MemoryModelError):
+                await self._count_failed_pass(proposal, "model")
+            except GuardrailsUnavailableError:
+                logger.warning(
+                    "Memory proposal %s of workspace %s could not be checked by its mandated guardrails; "
+                    "it waits for a later pass",
+                    proposal.id,
+                    proposal.workspace_id,
+                )
+                await self._count_failed_pass(proposal, "guardrail_unavailable")
+        return decided
+
+    async def _consolidate_one(
+        self, proposal: OpenedProposal, switches: _Switches, mandated: MandatedGuardrails | None
+    ) -> int:
+        """Decide one proposal: keep it, apply it over an entry, or leave it for an admin.
+
+        One an admin approved (``reviewed``) is held neither by the review policy nor by a mandate again; held over
+        an entry the admin saw, it replaces that entry without the model being asked, while it is still active.
+        A member's own proposal never waits for an admin, who may not read it: see :meth:`_hold`.
+
+        A proposal alike to a forgotten entry's tombstone waits for an admin (``forgotten``), and approving it for
+        that lifts the tombstone; one approved for another reason before the entry was forgotten waits again.
+        Older evidence never replaces newer: an update by a proposal observed before its target waits for an admin
+        (``older_than_target``), or, a member's own, leaves the newer entry as it is.
+        """
+        workspace_id = proposal.workspace_id
+        approved = proposal.trust == "reviewed"
+        if mandated is not None and not approved and not await self._passes_guardrails(proposal, mandated):
+            async with self._uow:
+                await self._hold(proposal, "guardrail")
+            return 1
+        held_by_policy = proposal.scope == "workspace" and switches.write_policy == "review" and not approved
+        model = self._models.embedding_model or ""
+        async with self._uow:
+            tombstones = await self._store.live_tombstones(
+                workspace_id,
+                scope=proposal.scope,
+                owner_user_id=proposal.owner_user_id,
+                embedding_model=model,
+                now=self._now(),
+            )
+        # Without a tombstone to compare with, a proposal the review policy holds is not embedded.
+        if held_by_policy and not tombstones:
+            async with self._uow:
+                await self._hold(proposal, "policy")
+            return 1
+        try:
+            [vector] = await self._embed([proposal.text], workspace_id, proposal.provenance.api_key_id)
+        except MemoryModelUnavailableError:
+            if not held_by_policy:
+                raise
+            # An admin reads it either way, and approving it checks the tombstones again, so it waits now.
+            async with self._uow:
+                await self._hold(proposal, "policy")
+            return 1
+        forgotten = _forgotten(vector, tombstones, self._forgotten_floor(proposal.scope))
+        lifts = approved and proposal.review_reason == "forgotten"
+        if (forgotten and not lifts) or held_by_policy:
+            async with self._uow:
+                await self._hold(proposal, "forgotten" if forgotten else "policy")
+            return 1
+        async with self._uow:
+            candidates = await self._store.comparable(
+                workspace_id, scope=proposal.scope, owner_user_id=proposal.owner_user_id, embedding_model=model
+            )
+        approved_over = (
+            next((entry for entry in candidates if entry.id == proposal.review_entry_id), None) if approved else None
+        )
+        if approved_over is not None:
+            action: DecisionAction = "update"
+            target: OpenedEntry | None = approved_over
+        else:
+            nearest = sorted(
+                (
+                    (cosine(vector, entry.embedding), entry)
+                    for entry in candidates
+                    if entry.embedding is not None and cosine(vector, entry.embedding) >= COMPARE_FLOOR
+                ),
+                key=lambda pair: pair[0],
+                reverse=True,
+            )[:NEIGHBOURS]
+            decision = await self._decide(proposal, nearest)
+            action = decision.action
+            target = nearest[decision.target][1] if decision.target is not None else None
+            outranked = (
+                action == "update" and target is not None and _TRUST_RANK[target.trust] > _TRUST_RANK[proposal.trust]
+            )
+            if action == "conflict" or outranked:
+                if proposal.scope == "member":
+                    # A member's own memory has no admin to settle it, and the member is its authority: their newer
+                    # word replaces what it contradicts, where the model named an entry alike enough to replace.
+                    # One resting on less trusted ground than the entry it would change is kept beside it instead.
+                    alike = nearest[decision.target][0] if decision.target is not None else 0.0
+                    replaces = action == "conflict" and target is not None and alike >= REPLACE_FLOOR
+                    action, target = ("update", target) if replaces else ("add", None)
+                elif approved and action == "conflict" and target is None:
+                    # An admin vouched for it, and the model named nothing it would replace: it is kept beside.
+                    action = "add"
+                else:
+                    async with self._uow:
+                        await self._hold(
+                            proposal,
+                            "conflict" if action == "conflict" else "higher_trust",
+                            entry_id=target.id if target is not None else None,
+                        )
+                    return 1
+            older = target is not None and proposal.observed_at < target.observed_at
+            if action == "update" and older and not approved:
+                if proposal.scope == "workspace":
+                    async with self._uow:
+                        await self._hold(proposal, "older_than_target", entry_id=target.id if target else None)
+                    return 1
+                # A member's own: their newer word stands.
+                action = "no_change"
+        async with self._uow:
+            # Removed first, in the block that applies it: a replica that finds it gone applies nothing.
+            if not await self._repos.proposals.remove(workspace_id, proposal.id):
+                return 0
+            if lifts and forgotten:
+                await self._repos.tombstones.lift(workspace_id, forgotten)
+                logger.info(
+                    "Memory proposal %s of workspace %s lifted %s tombstones, approved by an admin",
+                    proposal.id,
+                    workspace_id,
+                    len(forgotten),
+                )
+            if action == "no_change" and target is not None:
+                await self._repos.entries.touch(workspace_id, [target.id], self._now())
+                await self._corroborate(workspace_id, target, proposal.provenance.author_user_id)
+                return 1
+            if action == "add":
+                await self._make_room(workspace_id)
+            await self._store.write_entry(
+                EntryDraft(
+                    workspace_id=workspace_id,
+                    scope=proposal.scope,
+                    owner_user_id=proposal.owner_user_id,
+                    kind=proposal.kind,
+                    trust=proposal.trust,
+                    text=proposal.text,
+                    embedding=vector,
+                    embedding_model=model,
+                    confidence=INITIAL_CONFIDENCE,
+                    provenance=proposal.provenance,
+                    observed_at=proposal.observed_at,
+                    version=target.version + 1 if target is not None else 1,
+                    supersedes_id=target.id if target is not None else None,
+                )
+            )
+            if target is not None:
+                await self._repos.entries.set_status(workspace_id, target.id, "superseded")
+        return 1
+
+    async def _corroborate(self, workspace_id: uuid.UUID, entry: OpenedEntry, member_id: uuid.UUID | None) -> None:
+        """Count a member's proposal of what an entry already says as their confirmation of it, in the open block.
+
+        Members are the unit, as for ``memory_confirm``: a member who already said something of the entry, a flag
+        above all, keeps their word, and its author corroborating it counts for nothing. Its status is left as it
+        is, since a confirmation never quarantines.
+        """
+        if member_id is None or member_id == entry.author_user_id:
+            return
+        if await self._repos.signals.of_member(workspace_id, entry.id, member_id) is not None:
+            return
+        await self._repos.signals.put(workspace_id, entry.id, member_id, signal="confirm", reason=None)
+        confirmations, flags = await self._repos.signals.counts(workspace_id, entry.id)
+        await self._repos.entries.set_signals(
+            workspace_id,
+            entry.id,
+            confirmations=confirmations,
+            flags=flags,
+            confidence=confidence(confirmations, flags),
+            status=None,
+        )
+
+    async def _passes_guardrails(self, proposal: OpenedProposal, mandated: MandatedGuardrails) -> bool:
+        """Whether no ``block`` mandate flags the proposal.
+
+        Run before it is embedded, so a refused text reaches no model. What flagged it is logged by profile,
+        never with the text.
+        """
+        outcome = await mandated.check(proposal.text)
+        if outcome.unchecked:
+            logger.info(
+                "Memory proposal %s of workspace %s went on unchecked by guardrails %s, which gave no verdict",
+                proposal.id,
+                proposal.workspace_id,
+                ", ".join(outcome.unchecked),
+            )
+        if outcome.monitored:
+            logger.info(
+                "Memory proposal %s of workspace %s was flagged by monitored guardrails %s",
+                proposal.id,
+                proposal.workspace_id,
+                ", ".join(outcome.monitored),
+            )
+        if outcome.blocked:
+            logger.info(
+                "Memory proposal %s of workspace %s was refused by guardrails %s",
+                proposal.id,
+                proposal.workspace_id,
+                ", ".join(outcome.blocked),
+            )
+        return not outcome.blocked
+
+    async def _decide(self, proposal: OpenedProposal, nearest: list[tuple[float, OpenedEntry]]) -> Decision:
+        if not nearest:
+            return Decision("add")
+        if not self._models.can_decide:
+            return Decision("no_change", 0) if nearest[0][0] >= SAME_FLOOR else Decision("add")
+        try:
+            decision, use = await self._models.decide(
+                Note(proposal.text, proposal.observed_at.date()),
+                [Note(entry.text, entry.observed_at.date()) for _, entry in nearest],
+            )
+        except MemoryModelError as exc:
+            await self._meter_use(proposal.workspace_id, proposal.provenance.api_key_id, exc.use)
+            raise
+        await self._meter_use(proposal.workspace_id, proposal.provenance.api_key_id, use)
+        guarded = guarded_decision(decision, [similarity for similarity, _ in nearest])
+        if guarded != decision:
+            logger.info(
+                "Memory proposal %s of workspace %s is added: the model's %s named an entry too unlike it",
+                proposal.id,
+                proposal.workspace_id,
+                decision.action,
+            )
+        return guarded
+
+    async def _make_room(self, workspace_id: uuid.UUID) -> None:
+        """Retire the least used entry while the workspace is at its cap."""
+        if await self._repos.entries.count_active(workspace_id) < self._config.memory_max_entries_per_workspace:
+            return
+        oldest = await self._repos.entries.least_used(workspace_id)
+        if oldest is not None:
+            await self._repos.entries.set_status(workspace_id, oldest.id, "retired")
+            logger.info("Memory of workspace %s is at its cap; retired its least used entry", workspace_id)
+
+    async def _count_failed_pass(self, proposal: OpenedProposal, reason: MemoryReviewReason) -> None:
+        """Count a pass that could not decide the proposal; at ``MAX_ATTEMPTS`` it waits for an admin for ``reason``."""
+        async with self._uow:
+            attempts = await self._repos.proposals.count_attempt(proposal.workspace_id, proposal.id)
+            if attempts >= MAX_ATTEMPTS:
+                await self._hold(proposal, reason)
+
+    async def _hold(
+        self, proposal: OpenedProposal, reason: MemoryReviewReason, *, entry_id: uuid.UUID | None = None
+    ) -> None:
+        """Leave a shared proposal for an admin, in the open block; a member's own is discarded instead.
+
+        No admin reads a member's memory, so a member's proposal held for one would only wait to be swept: one a
+        mandate refused, or that a model or mandate could not decide pass after pass, is deleted, and logged by id.
+        """
+        if proposal.scope == "member":
+            await self._repos.proposals.remove(proposal.workspace_id, proposal.id)
+            logger.info(
+                "Memory proposal %s of workspace %s is a member's own, which no admin reviews; it was discarded (%s)",
+                proposal.id,
+                proposal.workspace_id,
+                reason,
+            )
+            return
+        await self._repos.proposals.hold_for_review(proposal.workspace_id, proposal.id, reason, entry_id=entry_id)
+
+    # -- Shared steps -------------------------------------------------------
+
+    async def _switches(self, workspace_id: uuid.UUID) -> _Switches:
+        switches = await self._switches_if_on(workspace_id)
+        if switches is None:
+            raise MemoryOffError
+        return switches
+
+    async def _switches_if_on(self, workspace_id: uuid.UUID) -> _Switches | None:
+        """The workspace's switches while it and its organization both have memory on; None otherwise."""
+        settings = await self._repos.settings.of_workspace(workspace_id)
+        if settings is None or not settings.enabled:
+            return None
+        if not await self._repos.organizations.enabled(settings.organization_id):
+            return None
+        return _Switches(
+            settings.workspace_scope_enabled,
+            settings.hide_external,
+            settings.write_policy,
+            settings.organization_id,
+            settings.tombstone_days,
+        )
+
+    async def _visible_entry(self, caller: MemoryCaller, switches: _Switches, entry_id: uuid.UUID) -> OpenedEntry:
+        entry = await self._store.entry(caller.workspace_id, entry_id)
+        if entry is None or not _visible(caller, switches, entry):
+            raise MemoryEntryNotFoundError
+        return entry
+
+    async def _signal(
+        self, caller: MemoryCaller, entry_id: uuid.UUID, signal: Literal["confirm", "flag"], reason: str | None
+    ) -> SignalReceipt:
+        _require_write(caller)
+        async with self._uow:
+            switches = await self._switches(caller.workspace_id)
+            entry = await self._visible_entry(caller, switches, entry_id)
+            # Recall no longer serves a superseded or retired version, and recomputing its status would.
+            if entry.status not in _SIGNALLED_STATUSES:
+                raise MemoryEntryNotCurrentError
+            await self._repos.signals.put(caller.workspace_id, entry.id, caller.member_id, signal=signal, reason=reason)
+            confirmations, flags = await self._repos.signals.counts(caller.workspace_id, entry.id)
+            status: MemoryStatus = "quarantined" if flags >= QUARANTINE_FLAGS else "active"
+            score = confidence(confirmations, flags)
+            await self._repos.entries.set_signals(
+                caller.workspace_id, entry.id, confirmations=confirmations, flags=flags, confidence=score, status=status
+            )
+        return SignalReceipt(entry.id, score, status)
+
+    async def _record_read(self, caller: MemoryCaller, tool: str, entry_ids: list[uuid.UUID]) -> None:
+        await self._repos.entries.touch(caller.workspace_id, entry_ids, self._now())
+        await self._repos.reads.record(
+            caller.workspace_id,
+            reader_user_id=caller.member_id,
+            api_key_id=caller.api_key_id,
+            tool=tool,
+            entry_ids=entry_ids,
+        )
+
+    def _forgotten_floor(self, scope: MemoryScope) -> float:
+        """How alike a proposal of ``scope`` must be to a tombstone to be the forgotten fact coming back.
+
+        A member's own is dropped with no admin to catch a mistake, so its floor is the stricter one, and never below
+        the shared one.
+        """
+        shared = self._config.memory_forgotten_similarity
+        return max(shared, self._config.memory_forgotten_member_similarity) if scope == "member" else shared
+
+    async def _embed(
+        self, texts: list[str], workspace_id: uuid.UUID, api_key_id: str | None, *, endpoint: str = EMBEDDING_ENDPOINT
+    ) -> list[list[float]]:
+        try:
+            vectors, use = await self._models.embed(texts, endpoint=endpoint)
+        except MemoryModelError as exc:
+            await self._meter_use(workspace_id, api_key_id, exc.use)
+            raise MemoryModelUnavailableError from None
+        await self._meter_use(workspace_id, api_key_id, use)
+        return vectors
+
+    async def _meter_use(self, workspace_id: uuid.UUID, api_key_id: str | None, use: ModelUse | None) -> None:
+        """Record one model call as the workspace's usage, in a step of its own that cannot fail the caller's."""
+        if use is None:
+            return
+        try:
+            async with self._uow.savepoint():
+                await self._meter.record(workspace_id, api_key_id, use)
+        except DATABASE_ERRORS as exc:
+            logger.warning("A memory model call could not be recorded as usage: %s", describe_database_error(exc))
+
+
+def guarded_decision(decision: Decision, alike: Sequence[float]) -> Decision:
+    """``decision``, unless it replaces an entry with the proposal, or drops the proposal as one, too unlike it.
+
+    ``alike`` is how alike the proposal is to each entry the model was shown, in order. A model, a small one
+    most, takes two notes that share a name or a place for one; adding the proposal beside it costs a little
+    room, while replacing or dropping what should have stayed apart loses it from recall.
+    """
+    if decision.action in ("update", "no_change") and decision.target is not None:
+        if alike[decision.target] < REPLACE_FLOOR:
+            return Decision("add")
+    return decision
+
+
+def _forgotten(vector: Sequence[float], tombstones: Sequence[OpenedTombstone], floor: float) -> list[uuid.UUID]:
+    """The tombstones ``vector`` is at least ``floor`` alike to: the proposal is the forgotten fact coming back."""
+    return [tombstone.id for tombstone in tombstones if cosine(vector, tombstone.embedding) >= floor]
+
+
+def _score(ranked: RankedCandidate) -> float:
+    """What a ranked entry is ordered and reported by: its fused score where the lexical lane ran, else similarity."""
+    return ranked.score if ranked.score is not None else ranked.similarity
+
+
+def _require_write(caller: MemoryCaller) -> None:
+    if not caller.can_write:
+        raise MemoryReadOnlyError
+    if not caller.key_may_write:
+        raise MemoryWriteScopeMissingError
+
+
+def _visible(caller: MemoryCaller, switches: _Switches, entry: OpenedEntry) -> bool:
+    """Whether the caller may recall the entry: their own, or a shared one while the workspace shares."""
+    if entry.scope == "member":
+        return entry.owner_user_id == caller.member_id
+    if not switches.workspace_scope:
+        return False
+    return not (switches.hide_external and entry.trust == "external")

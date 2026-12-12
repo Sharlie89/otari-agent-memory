@@ -4911,6 +4911,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/organizations/me/memory": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Organization Memory
+         * @description The caller's organization's memory switch. Its owners and admins only.
+         */
+        get: operations["memory-get_organization_memory"];
+        /**
+         * Set Organization Memory
+         * @description Turn memory on or off for every workspace of the caller's organization. Off deletes nothing.
+         *
+         *     On lets each workspace's managers turn it on for their workspace; off stops recall in all of them at once.
+         */
+        put: operations["memory-set_organization_memory"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/organizations/me/model-overrides/{selector}": {
         parameters: {
             query?: never;
@@ -9772,6 +9798,103 @@ export interface paths {
          * @description Change a workspace member's role.
          */
         patch: operations["workspaces-update_workspace_member_role"];
+        trace?: never;
+    };
+    "/api/v1/workspaces/{workspace_id}/memory": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Workspace Memory
+         * @description A workspace's memory switches and how much it holds. An organization owner/admin, or this workspace's.
+         */
+        get: operations["memory-get_workspace_memory"];
+        /**
+         * Set Workspace Memory
+         * @description Set a workspace's memory switches. Turning memory off stops it at once and deletes nothing.
+         *
+         *     An organization owner/admin, or an owner/admin of this workspace, may.
+         */
+        put: operations["memory-set_workspace_memory"];
+        post?: never;
+        /**
+         * Erase Workspace Memory
+         * @description Delete everything a workspace's memory holds, and the data keys it was sealed under.
+         *
+         *     With the keys gone, nothing deleted opens from a backup either. The switches stay as they were.
+         */
+        delete: operations["memory-erase_workspace_memory"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{workspace_id}/memory/review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Memory Review Queue
+         * @description The workspace's shared proposals the consolidator held for an admin, oldest first, opened.
+         *
+         *     The same managers as the switches. A member's own proposals are never listed, nor held.
+         */
+        get: operations["memory-get_memory_review_queue"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{workspace_id}/memory/review/{proposal_id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approve Memory Proposal
+         * @description Vouch for a held proposal: the consolidator's next pass applies it as reviewed.
+         *
+         *     Neither the review policy nor a mandated guardrail holds it again. One held over an entry, a conflict or a
+         *     change to a reviewed entry, replaces that entry as its next version.
+         */
+        post: operations["memory-approve_memory_proposal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{workspace_id}/memory/review/{proposal_id}/discard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Discard Memory Proposal
+         * @description Delete a held proposal. It cannot be undone.
+         */
+        post: operations["memory-discard_memory_proposal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/workspaces/{workspace_id}/provider-keys": {
@@ -15505,6 +15628,59 @@ export interface components {
             settings: components["schemas"]["HealthCheckSettingsPublic"];
         };
         /**
+         * HeldProposalPublic
+         * @description A shared proposal waiting for an admin, what held it, and where it came from.
+         */
+        HeldProposalPublic: {
+            /**
+             * Author User Id
+             * @description The member whose agent proposed it.
+             */
+            author_user_id: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** @description The entry it would change: the one it contradicts, the reviewed one it would replace, or the newer one it would replace. Approving it replaces this entry with it as a new version. */
+            entry: components["schemas"]["ReviewedEntryPublic"] | null;
+            /**
+             * Expires At
+             * Format: date-time
+             * @description When it is deleted if nobody decides on it.
+             */
+            expires_at: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "fact" | "decision" | "procedure";
+            /**
+             * Model
+             * @description The model the proposing agent ran on.
+             */
+            model: string | null;
+            /**
+             * Reason
+             * @description policy: the workspace reviews every shared proposal; conflict: it contradicts an entry; higher_trust: an agent's change to an entry an admin reviewed; guardrail: a block mandate flagged it; guardrail_unavailable and model: a mandated guardrail, or the consolidation model, could not run; forgotten: it is alike to an entry the workspace forgot, and approving it lets it back; older_than_target: it would replace an entry with evidence observed before that entry's.
+             */
+            reason: ("policy" | "conflict" | "higher_trust" | "guardrail" | "model" | "guardrail_unavailable" | "forgotten" | "older_than_target") | null;
+            /** Session Id */
+            session_id: string | null;
+            /** Text */
+            text: string;
+            /**
+             * Trust
+             * @enum {string}
+             */
+            trust: "reviewed" | "agent" | "external";
+        };
+        /**
          * HostedAvailableModelsPublic
          * @description What the provider says it serves on the stored credential.
          *
@@ -18168,6 +18344,16 @@ export interface components {
             workspace_name: string;
         };
         /**
+         * MemoryReviewQueuePublic
+         * @description A workspace's shared proposals waiting for an admin, oldest first. A member's own are never listed.
+         */
+        MemoryReviewQueuePublic: {
+            /** Count */
+            count: number;
+            /** Data */
+            data: components["schemas"]["HeldProposalPublic"][];
+        };
+        /**
          * Message
          * @description A human-readable acknowledgment for an operation with nothing to return.
          */
@@ -19612,6 +19798,12 @@ export interface components {
              */
             applies_to_all_workspaces: boolean;
             /**
+             * Applies To Memory
+             * @description True also runs this over what agents propose to agent memory in those workspaces, before it is kept; false checks requests only
+             * @default true
+             */
+            applies_to_memory: boolean;
+            /**
              * Credential
              * @description Bearer credential for this entry's endpoint. Requires url to be set, and https: an entry with no endpoint of its own falls back to the deployment's guardrails_url, which is commonly a same-host http sidecar. Encrypted at rest, never returned
              */
@@ -19874,6 +20066,8 @@ export interface components {
         OrganizationGuardrailPublic: {
             /** Applies To All Workspaces */
             applies_to_all_workspaces: boolean;
+            /** Applies To Memory */
+            applies_to_memory: boolean;
             /** Created At */
             created_at: string;
             /** Definition Id */
@@ -19983,6 +20177,8 @@ export interface components {
         OrganizationGuardrailUpdate: {
             /** Applies To All Workspaces */
             applies_to_all_workspaces?: boolean;
+            /** Applies To Memory */
+            applies_to_memory?: boolean;
             /** Credential */
             credential?: string | null;
             /**
@@ -20112,6 +20308,29 @@ export interface components {
             status: string;
             /** Workspace Memberships */
             workspace_memberships?: components["schemas"]["CallerWorkspaceMembershipPublic"][];
+        };
+        /**
+         * OrganizationMemoryPublic
+         * @description An organization's memory switch. Memory runs in a workspace while this, and the workspace's, are on.
+         */
+        OrganizationMemoryPublic: {
+            /**
+             * Deployment Enabled
+             * @description Whether this deployment offers memory at all.
+             */
+            deployment_enabled: boolean;
+            /** Enabled */
+            enabled: boolean;
+            /**
+             * Organization Id
+             * Format: uuid
+             */
+            organization_id: string;
+        };
+        /** OrganizationMemoryUpdate */
+        OrganizationMemoryUpdate: {
+            /** Enabled */
+            enabled: boolean;
         };
         /**
          * OrganizationModelPricingCreate
@@ -22498,6 +22717,32 @@ export interface components {
             user?: string | null;
         } & {
             [key: string]: unknown;
+        };
+        /**
+         * ReviewedEntryPublic
+         * @description The entry a held proposal would change, as it reads now.
+         */
+        ReviewedEntryPublic: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Observed At
+             * Format: date-time
+             * @description When the evidence it rests on was observed.
+             */
+            observed_at: string;
+            /** Text */
+            text: string;
+            /**
+             * Trust
+             * @enum {string}
+             */
+            trust: "reviewed" | "agent" | "external";
+            /** Version */
+            version: number;
         };
         /**
          * RotateMasterKeyRequest
@@ -26787,6 +27032,123 @@ export interface components {
             count: number;
             /** Data */
             data: components["schemas"]["WorkspaceMemberPublic"][];
+        };
+        /** WorkspaceMemoryErased */
+        WorkspaceMemoryErased: {
+            /** Entries */
+            entries: number;
+            /** Keys */
+            keys: number;
+            /** Proposals */
+            proposals: number;
+            /** Reads */
+            reads: number;
+            /** Tombstones */
+            tombstones: number;
+            /**
+             * Workspace Id
+             * Format: uuid
+             */
+            workspace_id: string;
+        };
+        /**
+         * WorkspaceMemoryPublic
+         * @description A workspace's memory switches, what the deployment allows, and how much the workspace holds.
+         */
+        WorkspaceMemoryPublic: {
+            /**
+             * Deployment Enabled
+             * @description Whether this deployment offers memory at all.
+             */
+            deployment_enabled: boolean;
+            /** Deployment Retention Days */
+            deployment_retention_days: number;
+            /**
+             * Enabled
+             * @description Memory on for this workspace: each member's own entries.
+             */
+            enabled: boolean;
+            /**
+             * Entries
+             * @description Entry versions the workspace holds, by status.
+             */
+            entries: {
+                [key: string]: number;
+            };
+            /**
+             * Hide External
+             * @description Keep entries resting on outside content out of what members search.
+             */
+            hide_external: boolean;
+            /**
+             * Organization Enabled
+             * @description Whether the workspace's organization has memory on.
+             */
+            organization_enabled: boolean;
+            /**
+             * Proposals Held
+             * @description Shared proposals waiting for an admin's review.
+             */
+            proposals_held: number;
+            /**
+             * Proposals Waiting
+             * @description Proposals the consolidator has not decided yet, those an admin approved included.
+             */
+            proposals_waiting: number;
+            /**
+             * Retention Days
+             * @description Days an unused entry is kept; null keeps the deployment's.
+             */
+            retention_days: number | null;
+            /**
+             * Tombstone Days
+             * @description Days a forgotten entry keeps the same fact, proposed again, from coming back without an admin.
+             */
+            tombstone_days: number;
+            /**
+             * Workspace Id
+             * Format: uuid
+             */
+            workspace_id: string;
+            /**
+             * Workspace Scope Enabled
+             * @description The memory every member's agents share.
+             */
+            workspace_scope_enabled: boolean;
+            /**
+             * Write Policy
+             * @description auto keeps what the consolidator decides; review holds every shared proposal for an admin.
+             * @enum {string}
+             */
+            write_policy: "auto" | "review";
+        };
+        /** WorkspaceMemoryUpdate */
+        WorkspaceMemoryUpdate: {
+            /** Enabled */
+            enabled: boolean;
+            /**
+             * Hide External
+             * @default false
+             */
+            hide_external: boolean;
+            /** Retention Days */
+            retention_days?: number | null;
+            /**
+             * Tombstone Days
+             * @default 90
+             */
+            tombstone_days: number;
+            /**
+             * Workspace Scope Enabled
+             * @default false
+             */
+            workspace_scope_enabled: boolean;
+            /**
+             * Write Policy
+             * @default review
+             * @enum {string}
+             */
+            write_policy: "auto" | "review";
         };
         /**
          * WorkspaceProviderKeyOverridePublic
@@ -35262,6 +35624,59 @@ export interface operations {
             };
         };
     };
+    "memory-get_organization_memory": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrganizationMemoryPublic"];
+                };
+            };
+        };
+    };
+    "memory-set_organization_memory": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OrganizationMemoryUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrganizationMemoryPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     "model-overrides-set_organization_model_override": {
         parameters: {
             query?: never;
@@ -43622,6 +44037,206 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["WorkspaceMemberPublic"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "memory-get_workspace_memory": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceMemoryPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "memory-set_workspace_memory": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkspaceMemoryUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceMemoryPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "memory-erase_workspace_memory": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceMemoryErased"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "memory-get_memory_review_queue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryReviewQueuePublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "memory-approve_memory_proposal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+                proposal_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The workspace has no shared proposal waiting for review by that id. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description It carries what memory never keeps, which no approval lets in. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    "memory-discard_memory_proposal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+                proposal_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The workspace has no shared proposal waiting for review by that id. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
