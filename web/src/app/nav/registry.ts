@@ -5,6 +5,7 @@ import {
   FiBox,
   FiCode,
   FiCpu,
+  FiDatabase,
   FiDollarSign,
   FiGlobe,
   FiGrid,
@@ -253,6 +254,13 @@ const ORGANIZATION_NAV_SECTIONS = [
         label: "Guardrails",
         surface: "organization_guardrails",
         icon: FiShield,
+      },
+      // The organization's agent memory: its switch.
+      {
+        to: "/organization/memory",
+        label: "Memory",
+        surface: "memory",
+        icon: FiDatabase,
       },
       {
         to: "/organization",

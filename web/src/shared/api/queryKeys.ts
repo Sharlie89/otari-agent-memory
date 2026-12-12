@@ -241,3 +241,5 @@ export function workspaceMeta(workspaceId: string | null | undefined): {
 } {
   return { workspaceId: workspaceId ?? "" }
 }
+// The caller's organization's memory switch. A workspace's own sits under its WORKSPACES key.
+export const ORGANIZATION_MEMORY = "organization-memory"

@@ -27,7 +27,8 @@ under a data key of its workspace.
    key, memory stores nothing.
 
 2. Turn it on for the organization. Its owners and admins set one switch for
-   every workspace of it; with it off, memory runs in none of them, whatever
+   every workspace of it, **Agent memory** on the organization's **Memory**
+   page; with it off, memory runs in none of them, whatever
    their own switches say, and nothing is deleted:
 
    ```bash
@@ -57,6 +58,8 @@ under a data key of its workspace.
    | `auto_recall` | Add what memory holds to each request's newest message, with no tool call. Off by default. See [Automatic recall](#automatic-recall). |
    | `recall_min_similarity` / `recall_max_entries` | How alike an entry must be for automatic recall to add it (0.65), and how many it adds at most (3). |
    | `recall_rerank` / `recall_min_relevance` | Check relevance with the deployment's rerank model, and the score an entry must reach (0.8). Off by default. See [Checking relevance](#checking-relevance). |
+
+   Every switch can be set from the workspace's **Memory** tab in the dashboard.
 
    `GET` on the same path shows the switches and how many entries the workspace
    holds. Turning memory off stops recall at once and deletes nothing; `DELETE`
@@ -377,7 +380,8 @@ A shared proposal waits for an admin, with a reason, when:
 | `forgotten` | It is the same as an entry the workspace forgot, within `tombstone_days`. |
 | `older_than_target` | It would replace an entry with evidence observed before that entry's. |
 
-The review queue lists what waits, oldest first: the proposal's text, why it
+The workspace's **Memory** tab lists what waits under **Waiting for review**,
+oldest first: the proposal's text, why it
 waits, who proposed it and when, and, for a conflict or a change to a reviewed
 entry, the entry it would change. Its organization's owners and admins, and the
 workspace's, settle it, the same people who change its switches. Over the API,
