@@ -123,6 +123,7 @@
 
 * [Code-execution protocol](code-execution-protocol.md)
 * [Platform connect protocol](platform-connect-protocol.md)
+* [Memory provider protocol](memory-provider-protocol.md)
 
 # Privacy
 
