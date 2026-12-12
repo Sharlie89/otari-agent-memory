@@ -2,9 +2,9 @@
 
 Every memory call Otari serves, a tool call or automatic recall, asks this once
 it has authorized the caller and read the workspace's switches, and hands the
-call to the backend it answers. The core adapter answers Otari's own memory for
-every workspace; a deployment that connects other memory services answers by
-the workspace's choice instead.
+call to the backend it answers. The core adapter answers by what the deployment,
+the workspace's organization and the workspace chose: Otari's own memory, or a
+memory service the deployment connected.
 """
 
 from typing import Protocol

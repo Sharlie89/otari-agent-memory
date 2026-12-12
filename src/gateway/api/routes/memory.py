@@ -38,6 +38,11 @@ from gateway.api.deps import (
     verify_master_key,
 )
 from gateway.api.key_scopes import key_scope
+from gateway.api.routes.memory_providers import (
+    organization_provider_router,
+    provider_router,
+    workspace_provider_router,
+)
 from gateway.core.config import GatewayConfig
 from gateway.core.feature import CoreFeature
 from gateway.core.surface import Surface
@@ -380,6 +385,13 @@ FEATURE = CoreFeature(
     # Published while the deployment offers memory, so the dashboard shows its switches only then.
     surface=Surface("memory"),
     enabled=lambda config: config.memory_enabled,
-    routers=lambda config: (router, workspace_router, organization_router),
+    routers=lambda config: (
+        router,
+        workspace_router,
+        organization_router,
+        provider_router,
+        organization_provider_router,
+        workspace_provider_router,
+    ),
     worker=_consolidate,
 )

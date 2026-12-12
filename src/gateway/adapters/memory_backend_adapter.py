@@ -1,4 +1,8 @@
-"""Otari's own memory as a :class:`MemoryBackend`, and the resolver that answers it for every workspace.
+"""Otari's own memory as a :class:`MemoryBackend`, and the resolvers that answer a workspace's backend.
+
+:class:`ProviderMemoryBackendResolver` is the core binding: it answers the provider the deployment, the
+workspace's organization and the workspace chose, Otari's own memory included. :class:`BuiltinMemoryBackendResolver`
+answers Otari's own memory for every workspace, for a build that connects no other provider.
 
 :class:`OtariMemoryBackend` runs each call on the memory service of one Unit of
 Work: entries sealed in this deployment's database, consolidated by its own
@@ -11,7 +15,7 @@ Errors cross as the port names them: an entry the member may not see as
 """
 
 import uuid
-from collections.abc import Awaitable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC
 
 from gateway.core.database import DATABASE_ERRORS, describe_database_error
@@ -33,7 +37,16 @@ from gateway.ports.memory_backend_port import (
     WriteReceipt,
 )
 from gateway.ports.memory_backend_resolver_port import MemoryBackendResolver
-from gateway.services.memory import MemoryCaller, MemoryRefusal, MemoryService, OpenedEntry, SignalReceipt
+from gateway.services.memory import (
+    MemoryBackendFactory,
+    MemoryCaller,
+    MemoryProviderService,
+    MemoryRefusal,
+    MemoryService,
+    OpenedEntry,
+    SelectedMemoryProvider,
+    SignalReceipt,
+)
 
 
 class OtariMemoryBackend(MemoryBackend):
@@ -97,13 +110,45 @@ class OtariMemoryBackend(MemoryBackend):
 
 
 class BuiltinMemoryBackendResolver(MemoryBackendResolver):
-    """Answers Otari's own memory for every workspace: the core binding of :class:`MemoryBackendResolver`."""
+    """Answers Otari's own memory for every workspace."""
 
     def __init__(self, backend: MemoryBackend) -> None:
         self._backend = backend
 
     async def backend_for(self, ctx: MemoryContext) -> MemoryBackend:
         return self._backend
+
+
+class ProviderMemoryBackendResolver(MemoryBackendResolver):
+    """Answers the backend of the provider a workspace's levels chose, built from what was stored.
+
+    ``providers`` selects on the call's Unit of Work, ``factory`` builds a stored provider's backend, and
+    ``builtin`` Otari's own. A selection that cannot serve raises ``MemoryProviderUnavailableError``, which every
+    memory path already answers as memory being unavailable.
+    """
+
+    def __init__(
+        self,
+        providers: MemoryProviderService,
+        factory: MemoryBackendFactory,
+        builtin: Callable[[], MemoryBackend],
+    ) -> None:
+        self._providers = providers
+        self._factory = factory
+        self._builtin = builtin
+
+    async def backend_for(self, ctx: MemoryContext) -> MemoryBackend:
+        return self._factory.build(
+            await _selected(self._providers.select(ctx.organization_id, ctx.workspace_id)), self._builtin
+        )
+
+
+async def _selected(selection: Awaitable[SelectedMemoryProvider]) -> SelectedMemoryProvider:
+    try:
+        return await selection
+    except DATABASE_ERRORS as exc:
+        logger.warning("The memory provider could not be selected: %s", describe_database_error(exc))
+        raise MemoryBackendError("the memory provider could not be selected") from exc
 
 
 def _caller(ctx: MemoryContext) -> MemoryCaller:
