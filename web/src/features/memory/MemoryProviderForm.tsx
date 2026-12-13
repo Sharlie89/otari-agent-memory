@@ -10,6 +10,7 @@ import { FormDialog } from "@/design-system/feedback/FormDialog"
 import { Field } from "@/design-system/forms/Field"
 import { SecretField } from "@/design-system/forms/SecretField"
 import { Select } from "@/design-system/forms/Select"
+import { TextArea } from "@/design-system/forms/TextArea"
 import { useDirtySnapshot } from "@/design-system/forms/useDirtySnapshot"
 import {
   useAddMemoryProvider,
@@ -24,6 +25,8 @@ interface Draft {
   apiBase: string
   apiKey: string
   locality: MemoryProviderLocality | ""
+  /** The type's options as JSON text; empty for none. */
+  options: string
 }
 
 type DraftErrors = Partial<Record<keyof Draft, string>>
@@ -44,6 +47,24 @@ function draftFrom(
     apiBase: provider?.api_base ?? "",
     apiKey: "",
     locality: provider?.routing_locality ?? "",
+    options: provider?.options ? JSON.stringify(provider.options, null, 2) : "",
+  }
+}
+
+/** The options a draft names, null for none, or undefined where the text is not a JSON object. */
+function parsedOptions(
+  text: string,
+): Record<string, unknown> | null | undefined {
+  if (text.trim() === "") return null
+  try {
+    const parsed: unknown = JSON.parse(text)
+    return parsed !== null &&
+      typeof parsed === "object" &&
+      !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : undefined
+  } catch {
+    return undefined
   }
 }
 
@@ -69,13 +90,17 @@ function check(
     errors.apiKey = `${type.label} needs a key.`
   }
   if (draft.locality === "") errors.locality = "Say where it keeps memory."
+  if (type?.takes_options && parsedOptions(draft.options) === undefined) {
+    errors.options = "Options are one JSON object."
+  }
   return errors
 }
 
 /**
  * Connect a memory provider, or change one: its name, address, key, and where
  * it keeps what agents give it. Its type is fixed once connected, and what it
- * can do is asked of it, never typed in here.
+ * can do is asked of it, never typed in here; a type that takes options, as an
+ * MCP server mapped by hand, reads its capabilities from them.
  *
  * Making it the deployment's default is a row action of its own, since that
  * moves every organization that inherits and is confirmed against its impact.
@@ -115,6 +140,7 @@ export function MemoryProviderForm({
     setErrors(found)
     if (Object.keys(found).length > 0 || draft.locality === "") return
     const apiBase = draft.apiBase.trim() === "" ? null : draft.apiBase.trim()
+    const options = type?.takes_options ? parsedOptions(draft.options) : null
     if (provider) {
       const body: UpdateMemoryProviderRequest = {
         name: draft.name.trim(),
@@ -122,6 +148,12 @@ export function MemoryProviderForm({
       }
       if (apiBase !== provider.api_base) body.api_base = apiBase
       if (draft.apiKey !== "") body.api_key = draft.apiKey
+      if (
+        type?.takes_options &&
+        JSON.stringify(options ?? null) !== JSON.stringify(provider.options)
+      ) {
+        body.options = options ?? null
+      }
       update.mutate({ id: provider.id, body }, { onSuccess: onClose })
       return
     }
@@ -132,6 +164,7 @@ export function MemoryProviderForm({
         api_base: apiBase,
         api_key: draft.apiKey === "" ? null : draft.apiKey,
         routing_locality: draft.locality,
+        ...(options ? { options } : {}),
         enabled: true,
         is_default: false,
       },
@@ -226,6 +259,18 @@ export function MemoryProviderForm({
         isInvalid={errors.locality !== undefined}
         errorMessage={errors.locality}
       />
+      {type?.takes_options ? (
+        <TextArea
+          label="Options"
+          value={draft.options}
+          onChange={(options) => edit({ options })}
+          rows={6}
+          placeholder='{"mapping": {"search": {"tool": "search_memory", ...}}}'
+          description="One JSON object, stored as written and not secret: the key goes in API key, never in a mapping. Leave it empty for a server that offers Otari's memory tools; map another server's tools here."
+          isInvalid={errors.options !== undefined}
+          errorMessage={errors.options}
+        />
+      ) : null}
     </FormDialog>
   )
 }
