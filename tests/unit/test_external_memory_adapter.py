@@ -165,8 +165,11 @@ async def test_an_unspecified_501_is_a_backend_error_not_a_capability_error() ->
     assert not isinstance(raised.value, MemoryCapabilityError)
 
 
-def test_the_builder_serves_the_protocol_provider_type() -> None:
-    assert EXTERNAL_MEMORY_PROVIDER_TYPES == ("otari-protocol",)
+def test_the_builder_serves_the_mem0_and_protocol_provider_types() -> None:
+    assert EXTERNAL_MEMORY_PROVIDER_TYPES == ("mem0", "otari-protocol")
+    mem0 = build_external_memory_backend("mem0", "https://api.mem0.ai", "m0-key", {})
+    assert mem0.name == "mem0"
+    assert mem0.capabilities == {MemoryCapability.MEMBER_SCOPE, MemoryCapability.FEEDBACK}
     protocol = build_external_memory_backend("otari-protocol", "https://m.example", "secret", {"timeout_seconds": 2})
     assert protocol.name == "otari-protocol" and protocol.capabilities == frozenset()
 

@@ -503,7 +503,7 @@ def _content_key_port_factory(config: GatewayConfig | None) -> PortFactory[Conte
 
 
 def memory_provider_types() -> MemoryProviderTypes:
-    """The memory provider types this build connects, ``otari-protocol``, for an app to hold."""
+    """The memory provider types this build connects, ``mem0`` and ``otari-protocol``, for an app to hold."""
     return external_memory_provider_types()
 
 

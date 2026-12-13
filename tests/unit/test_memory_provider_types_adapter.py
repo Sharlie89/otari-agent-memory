@@ -39,10 +39,10 @@ def _types(server: _Served) -> MemoryProviderTypes:
     return external_memory_provider_types(lambda: httpx.AsyncClient(transport=httpx.MockTransport(server)))
 
 
-async def test_the_build_connects_the_open_protocol_and_names_no_type_as_otaris_own() -> None:
+async def test_the_build_connects_mem0_and_the_open_protocol_and_names_no_type_as_otaris_own() -> None:
     types = external_memory_provider_types()
 
-    assert [provider_type.type for provider_type in types.all()] == ["otari-protocol"]
+    assert [provider_type.type for provider_type in types.all()] == ["mem0", "otari-protocol"]
     assert "otari" not in types
 
 

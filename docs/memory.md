@@ -534,21 +534,26 @@ their flag.
 
 Otari's own memory is one of several things that can keep a workspace's memory.
 A deployment can instead connect a service run by another company, as long as it
-speaks the [memory provider protocol](memory-provider-protocol.md). Otari still decides who may remember and recall what, screens what is
+speaks the [memory provider protocol](memory-provider-protocol.md), or is
+[Mem0](https://mem0.ai), which Otari reaches through an adapter. Otari still decides who may remember and recall what, screens what is
 written, applies the workspace's switches and meters every call; the provider
 only keeps the memory and finds it again. Nothing about the tools or automatic
 recall changes for an agent.
 
-A connection is a provider type (`otari-protocol`), the service's
-base URL and, where it asks for one, a bearer credential. An operator connects
+A connection is a provider type (`otari-protocol` or `mem0`), the service's
+base URL and, where it asks for one, a credential. An operator connects
 one, and each organization and workspace chooses it, as
 [Choose a memory provider](#choose-a-memory-provider) describes. Saving or testing a
 connection asks the service what it supports, Otari stores the answer, and uses
 only that, without asking again on a request: a
 provider that does not declare feedback is never sent a confirm or a flag, one
 that does not keep a member's own memory never receives a member-scope write,
-and the same goes for search filters. A call that the provider
-cannot answer in time (five seconds by default) or answers with an error is
+and the same goes for search filters. Mem0 (base URL `https://api.mem0.ai`,
+with a Mem0 API key) keeps members' memories and the workspace's apart and takes
+confirms and flags as feedback; its mapping and limits are in the
+[any-memory README](../any-memory/README.md#mem0).
+A call that the provider cannot answer in time (five seconds by default) or
+answers with an error is
 treated as memory being unavailable: automatic recall goes on without it and a
 tool call says so.
 
@@ -636,7 +641,7 @@ curl -X POST "$OTARI_URL/api/v1/memory/providers" \
 ```
 
 - **The types are the build's.** The list answers with the provider types this
-  deployment can connect (`types`): `otari-protocol`. A type it does
+  deployment can connect (`types`): `otari-protocol` and `mem0`. A type it does
   not list is refused, and no provider may be named `otari`, which is Otari's
   own memory's name.
 - **The key is stored encrypted** under `OTARI_SECRET_KEY`, as a hosted
