@@ -11,7 +11,7 @@ import re
 import uuid
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import Final, Literal
+from typing import Any, Final, Literal
 
 from gateway.ports.memory_backend_port import MemoryBackend, MemoryCapability
 
@@ -48,6 +48,8 @@ class ExternalProviderConfig:
     api_key: str | None = field(repr=False)
     routing_locality: str
     capabilities: frozenset[MemoryCapability]
+    # What the operator configured beyond the address and key, as the type's ``check_options`` kept it.
+    options: Mapping[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -95,6 +97,7 @@ class ProviderSettingField:
 
 BuildBackend = Callable[[ExternalProviderConfig, Mapping[str, "SettingValue"]], MemoryBackend]
 ProbeCapabilities = Callable[[ExternalProviderConfig], Awaitable[frozenset[MemoryCapability]]]
+CheckOptions = Callable[[Mapping[str, Any]], dict[str, Any]]
 
 
 @dataclass(frozen=True)
@@ -105,7 +108,9 @@ class MemoryProviderType:
     builds answers ``capabilities`` from ``config.capabilities``, what the provider declared when last asked.
     ``probe`` asks the provider for the capabilities it declares, and raises
     :class:`~gateway.ports.memory_backend_port.MemoryBackendError` when it cannot answer. ``default_capabilities``
-    are assumed until it first does.
+    are assumed until it first does. ``check_options`` takes what an operator configured for one provider of the
+    type beyond its address and key, and returns it as it is stored, raising ``ValueError`` with a message for the
+    operator where it is wrong; a type without one takes no options.
     """
 
     type: str
@@ -117,6 +122,19 @@ class MemoryProviderType:
     settings: tuple[ProviderSettingField, ...] = ()
     requires_api_base: bool = True
     requires_api_key: bool = False
+    check_options: CheckOptions | None = None
+
+    def options_of(self, values: Mapping[str, Any] | None) -> dict[str, Any] | None:
+        """``values`` as a provider of this type stores them; None where there are none.
+
+        Raises:
+            ValueError: the type takes no options and some were given, or its check refuses them.
+        """
+        if not values:
+            return None
+        if self.check_options is None:
+            raise ValueError(f"{self.label} takes no options.")
+        return self.check_options(values) or None
 
     def check_settings(self, values: Mapping[str, object]) -> dict[str, SettingValue]:
         """``values`` kept to this type's settings, each checked; a setting left out keeps its default.

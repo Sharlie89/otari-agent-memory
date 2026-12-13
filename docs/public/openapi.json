@@ -17149,6 +17149,19 @@
             "title": "Name",
             "type": "string"
           },
+          "options": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What its type takes beyond the address and key, checked by the type; see each type's takes_options. Not secret: stored as written and returned by the list. A key goes in api_key, never in a mapping constant.",
+            "title": "Options"
+          },
           "routing_locality": {
             "enum": [
               "local",
@@ -17464,6 +17477,19 @@
             "title": "Name",
             "type": "string"
           },
+          "options": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What its type takes beyond the address and key, as it was checked; null where it has none. Never a credential: the key is the one secret a provider keeps.",
+            "title": "Options"
+          },
           "organizations": {
             "description": "Organizations that chose it.",
             "title": "Organizations",
@@ -17512,6 +17538,7 @@
           "is_default",
           "capabilities",
           "capabilities_checked_at",
+          "options",
           "organizations",
           "workspaces",
           "created_at",
@@ -17676,6 +17703,11 @@
             "title": "Settings",
             "type": "array"
           },
+          "takes_options": {
+            "description": "Whether a provider of this type takes options beyond its address and key, such as the mcp type's mapping of a server's own tools.",
+            "title": "Takes Options",
+            "type": "boolean"
+          },
           "type": {
             "title": "Type",
             "type": "string"
@@ -17688,7 +17720,8 @@
           "default_capabilities",
           "settings",
           "requires_api_base",
-          "requires_api_key"
+          "requires_api_key",
+          "takes_options"
         ],
         "title": "MemoryProviderTypePublic",
         "type": "object"
@@ -17784,6 +17817,19 @@
               }
             ],
             "title": "Name"
+          },
+          "options": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Replace its options; null removes them. Changing them asks it again what it can do.",
+            "title": "Options"
           },
           "routing_locality": {
             "anyOf": [
