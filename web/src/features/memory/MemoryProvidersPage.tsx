@@ -27,7 +27,7 @@ import {
 import { MemoryProviderForm } from "./MemoryProviderForm"
 import { MemoryProviderLocality } from "./MemoryProviderLocality"
 import { MemoryProviderMoveDialog } from "./MemoryProviderMoveDialog"
-import { CAPABILITY_LABEL } from "./memoryProviderLabels"
+import { CAPABILITY_LABEL, chosenBy } from "./memoryProviderLabels"
 
 // Memory providers: other companies' memory services this deployment connects,
 // which organizations and then workspaces may choose in place of Otari's own
@@ -39,22 +39,6 @@ import { CAPABILITY_LABEL } from "./memoryProviderLabels"
 // refusal as the page not being theirs rather than as an error.
 
 const TITLE = "Memory providers"
-
-function usedBy(row: MemoryProvider): string {
-  if (row.organizations === 0 && row.workspaces === 0) return "Nobody chose it"
-  const parts: string[] = []
-  if (row.organizations > 0) {
-    parts.push(
-      `${row.organizations} ${row.organizations === 1 ? "organization" : "organizations"}`,
-    )
-  }
-  if (row.workspaces > 0) {
-    parts.push(
-      `${row.workspaces} ${row.workspaces === 1 ? "workspace" : "workspaces"}`,
-    )
-  }
-  return parts.join(", ")
-}
 
 export function MemoryProvidersPage() {
   const access = useDeploymentAdminAccess()
@@ -179,7 +163,7 @@ export function MemoryProvidersPage() {
     {
       id: "used",
       header: "Chosen by",
-      cell: (row) => usedBy(row),
+      cell: (row) => chosenBy(row),
     },
     {
       id: "enabled",

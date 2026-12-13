@@ -2,13 +2,16 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 
 import type {
   CreateMemoryProviderRequest,
+  CreateOrganizationOwnedMemoryProviderRequest,
   MemoryProvider,
   MemoryProviderImpact,
   MemoryProviders,
   MemoryProviderTest,
   OrganizationMemoryProvider,
+  OrganizationOwnedMemoryProviders,
   UpdateMemoryProviderRequest,
   UpdateOrganizationMemoryProviderRequest,
+  UpdateOrganizationOwnedMemoryProviderRequest,
   UpdateWorkspaceMemoryProviderRequest,
   WorkspaceMemoryProvider,
 } from "@/client"
@@ -16,6 +19,7 @@ import { apiFetch } from "@/shared/api/client"
 import {
   MEMORY_PROVIDERS,
   ORGANIZATION_MEMORY_PROVIDER,
+  ORGANIZATION_MEMORY_PROVIDERS,
   WORKSPACES,
   workspaceMeta,
 } from "@/shared/api/queryKeys"
@@ -23,7 +27,8 @@ import {
 // Memory providers at three levels. The operator connects them
 // (`/memory/providers`, operator-only: the API answers anyone else 404, so the
 // page asks the deployment admin gate before it asks for the list). An
-// organization's owners and admins choose the one its workspaces use, and a
+// organization's owners and admins choose the one its workspaces use, and may
+// connect providers only it sees (`/organizations/me/memory/providers`); a
 // workspace's managers choose among what the organization allows.
 //
 // A change at any level can change what every level below it resolves to, so
@@ -31,6 +36,9 @@ import {
 
 const providerPath = (id: string) =>
   `/memory/providers/${encodeURIComponent(id)}`
+
+const OWNED_PATH = "/organizations/me/memory/providers"
+const ownedPath = (id: string) => `${OWNED_PATH}/${encodeURIComponent(id)}`
 
 function workspaceProviderKey(workspaceId: string) {
   return [WORKSPACES, workspaceId, "memory-provider"]
@@ -44,6 +52,9 @@ function useInvalidateEveryLevel() {
   const queryClient = useQueryClient()
   return () => {
     void queryClient.invalidateQueries({ queryKey: [MEMORY_PROVIDERS] })
+    void queryClient.invalidateQueries({
+      queryKey: [ORGANIZATION_MEMORY_PROVIDERS],
+    })
     void queryClient.invalidateQueries({
       queryKey: [ORGANIZATION_MEMORY_PROVIDER],
     })
@@ -119,6 +130,66 @@ export function useTestMemoryProvider() {
   return useMutation({
     mutationFn: (id: string) =>
       apiFetch<MemoryProviderTest>(`${providerPath(id)}/test`, {
+        method: "POST",
+      }),
+    onSuccess: invalidate,
+  })
+}
+
+// The providers the organization connected itself, which only it and its
+// workspaces see. Its owners and admins, as the organization's choice is.
+export function useOrganizationOwnedMemoryProviders() {
+  return useQuery({
+    queryKey: [ORGANIZATION_MEMORY_PROVIDERS, "list"],
+    queryFn: () => apiFetch<OrganizationOwnedMemoryProviders>(OWNED_PATH),
+    staleTime: 30_000,
+  })
+}
+
+export function useAddOrganizationMemoryProvider() {
+  const invalidate = useInvalidateEveryLevel()
+  return useMutation({
+    mutationFn: (body: CreateOrganizationOwnedMemoryProviderRequest) =>
+      apiFetch<MemoryProvider>(OWNED_PATH, {
+        method: "POST",
+        body: JSON.stringify(body),
+      }),
+    onSuccess: invalidate,
+  })
+}
+
+export function useUpdateOrganizationMemoryProvider() {
+  const invalidate = useInvalidateEveryLevel()
+  return useMutation({
+    mutationFn: ({
+      id,
+      body,
+    }: {
+      id: string
+      body: UpdateOrganizationOwnedMemoryProviderRequest
+    }) =>
+      apiFetch<MemoryProvider>(ownedPath(id), {
+        method: "PATCH",
+        body: JSON.stringify(body),
+      }),
+    onSuccess: invalidate,
+  })
+}
+
+export function useDeleteOrganizationMemoryProvider() {
+  const invalidate = useInvalidateEveryLevel()
+  return useMutation({
+    mutationFn: (id: string) =>
+      apiFetch<void>(ownedPath(id), { method: "DELETE" }),
+    onSuccess: invalidate,
+  })
+}
+
+export function useTestOrganizationMemoryProvider() {
+  const invalidate = useInvalidateEveryLevel()
+  return useMutation({
+    mutationFn: (id: string) =>
+      apiFetch<MemoryProviderTest>(`${ownedPath(id)}/test`, {
         method: "POST",
       }),
     onSuccess: invalidate,
