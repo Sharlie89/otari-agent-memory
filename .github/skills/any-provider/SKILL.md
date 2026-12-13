@@ -699,3 +699,20 @@ The first fetch provider that reports where it found the page.
   key, a 401. Fetch `normal` with `https://example.com/`; `empty` with
   `https://httpbin.org/status/500`; `in_body_error` with a host that does not resolve; `error` with
   a made-up key.
+
+### 2026-12-02, MCP memory servers (any-memory)
+
+The first provider that is a transport rather than a service, so it has two modes: Otari's own memory
+tools as the protocol's MCP binding, and a mapping an operator writes for a server with tools of its
+own.
+
+- MCP has no non-blocking flag on a tool call, but 2025-11-25 has tasks: a server that declares
+  `tasks.requests.tools.call` and lists the write tool with `execution.taskSupport` `optional` or
+  `required` is called with `params.task` and answers a `CreateTaskResult` at once. That is the
+  adapter's non-blocking mode, and the receipt is `pending`. A server without tasks answers in the
+  call, so its scenario keeps the slow path for a plain call and the fast one for a task.
+- Tenancy goes in `_meta` (`ai.otari/context`), not in the arguments, so the arguments stay exactly
+  what an agent sends Otari's own tools, whose schemas refuse unknown fields.
+- A mapping is data checked at build time (sources from a fixed list, constants, dotted paths), never
+  a template, and requires `workspace_id` in every tool unless the operator declares the server's
+  memory shared by every workspace.

@@ -34,6 +34,17 @@ class ItemNotFoundError(ProviderError):
     """The provider has no such item that the call's member may see."""
 
 
+class MissingToolError(ProviderError):
+    """An MCP server does not list tools a call or a mapping needs.
+
+    ``tools`` names them as Otari or the operator wrote them, never as the server answered.
+    """
+
+    def __init__(self, provider: str, tools: list[str]) -> None:
+        super().__init__(provider, None, "missing_tool")
+        self.tools = tuple(tools)
+
+
 class CapabilityNotSupportedError(AnyMemoryError):
     """The call needs a capability the provider does not declare."""
 
@@ -59,6 +70,16 @@ class UnsupportedSettingError(AnyMemoryError):
         self.provider = provider
         self.setting = setting
         super().__init__(f"{provider} does not take the setting {setting!r}")
+
+
+class InvalidSettingError(AnyMemoryError):
+    """A setting the provider takes, with a value it refuses. ``reason`` names what is wrong, never the value."""
+
+    def __init__(self, provider: str, setting: str, reason: str) -> None:
+        self.provider = provider
+        self.setting = setting
+        self.reason = reason
+        super().__init__(f"{provider} setting {setting} is invalid: {reason}")
 
 
 class UnsupportedProviderError(AnyMemoryError):

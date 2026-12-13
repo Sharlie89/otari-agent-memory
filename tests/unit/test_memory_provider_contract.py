@@ -21,6 +21,8 @@ import yaml
 from jsonschema import Draft202012Validator
 
 from any_memory import Capability, Item
+from any_memory.providers.mcp import REQUIRED_TOOLS, TOOLS
+from gateway.services.memory._tools import TOOL_NAMES
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _DOC_PATH = _REPO_ROOT / "docs" / "memory-provider-protocol.md"
@@ -134,6 +136,38 @@ def test_documented_binding_matches_the_spec_paths(doc: str, spec: dict[str, Any
         assert operation is not None and binding is not None, f"unparsable binding row: {row}"
         method, _, path = binding.group(1).partition(" ")
         assert operations[operation.group(1)] == (method, path)
+
+
+# Each operation's key in the library's table of MCP tools.
+_MCP_OPERATION_KEYS = {
+    "GetCapabilities": "capabilities",
+    "Recall": "recall",
+    "Search": "search",
+    "AddItem": "add",
+    "GetItem": "get",
+    "ForgetItem": "forget",
+    "ConfirmItem": "confirm",
+    "FlagItem": "flag",
+    "EraseWorkspace": "erase",
+}
+
+
+def test_the_mcp_binding_names_the_tools_the_library_calls_and_otari_offers(doc: str) -> None:
+    rows = _table_rows(doc, after="## MCP binding")
+    bound: dict[str, str] = {}
+    required: set[str] = set()
+    for row in rows:
+        operation, tool = _CODE_SPAN.search(row[0]), _CODE_SPAN.search(row[1])
+        assert operation is not None and tool is not None, f"unparsable binding row: {row}"
+        bound[operation.group(1)] = tool.group(1)
+        if row[2] == "Yes":
+            required.add(tool.group(1))
+
+    assert set(bound) == _REQUIRED | _OPTIONAL
+    assert {_MCP_OPERATION_KEYS[operation]: tool for operation, tool in bound.items()} == TOOLS
+    assert required == set(REQUIRED_TOOLS)
+    # A server that offers Otari's own memory tools is the binding: every one of them is in it.
+    assert TOOL_NAMES <= set(bound.values())
 
 
 def test_the_feedback_operations_are_the_optional_ones(spec: dict[str, Any]) -> None:

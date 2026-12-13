@@ -15,9 +15,10 @@ if TYPE_CHECKING:
 
 def _providers() -> dict[str, type["AnyMemory"]]:
     # Imported on first use: each provider subclasses AnyMemory, whose module imports this one.
+    from any_memory.providers.mcp import McpProvider
     from any_memory.providers.otari_protocol import OtariProtocolProvider
 
-    return {provider.METADATA.name: provider for provider in (OtariProtocolProvider,)}
+    return {provider.METADATA.name: provider for provider in (McpProvider, OtariProtocolProvider)}
 
 
 def get_supported_providers() -> list[str]:
