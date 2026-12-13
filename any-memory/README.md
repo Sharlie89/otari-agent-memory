@@ -38,7 +38,8 @@ AnyMemory.get_provider_metadata("otari-protocol")
 `create` takes:
 
 - `api_base`: the service's URL. Required: a memory provider is a service you run or rent.
-- `api_key`: sent as `Authorization: Bearer <key>` when set.
+- `api_key`: sent as `Authorization: Bearer <key>` when set, unless the provider's own scheme differs
+  (`zep` sends `Api-Key <key>`).
 - `timeout`: seconds per request, 10 by default.
 - `client`: an `httpx.AsyncClient` you own. The provider sends every request through it, with its own
   timeout and without following a redirect, and never closes it or changes its settings.
@@ -78,6 +79,34 @@ shapes are in [`docs/public/memory-provider-openapi.yaml`](../docs/public/memory
 A company implements it and connects with no Otari code.
 `scripts/check_memory_provider_conformance.py --base-url <url>` checks a running service against it.
 Capabilities are asked of the service once (`GET /v1/capabilities`).
+
+### `zep`
+
+[Zep Cloud](https://www.getzep.com) over its v4 REST API, at `https://api.getzep.com`. It needs a project
+API key, sent as `Authorization: Api-Key <key>`.
+
+| Otari | Zep |
+|---|---|
+| member | a Zep user with `user_id` `otari:<workspace>:<member>`, and its graph |
+| workspace scope | a Zep user with `user_id` `otari:<workspace>:workspace`, and its graph |
+| an item | a fact: an edge of the owner's graph |
+| `add` | `POST /graphs/{graph}/episodes` with `reference_time` set to when it was observed; the owner's user is created on its first write |
+| `recall`, `search` | `POST /graphs/{graph}/search/edges` on each graph the member may see, merged by score |
+| `get`, `forget` | `GET` or `DELETE /graphs/{graph}/edges/{id}`, on each graph the member may see |
+| `erase` | `POST /users/list` for the workspace's users, then `DELETE /users/{uuid}` for each, which deletes their graphs |
+
+It declares `member_scope`. The limits:
+
+- A write is an episode Zep extracts facts from in the background, so the receipt is `pending` with no
+  item id, and it may yield no fact or several.
+- A fact Zep marked as superseded (`expired_at`) or no longer true (`invalid_at` in the past) is left out
+  of `recall` and `search`. Zep keeps such facts for history, but this adapter does not declare `history`.
+- Zep keeps no Otari kind on a fact, so every item comes back as `fact`. No `feedback`, `review`,
+  `tombstones` or `search_filters`.
+- Forgetting deletes the fact's edge, not the episode it came from or the nodes it joins. Zep keeps no
+  author, so only a member who manages the workspace forgets a workspace fact.
+- Each call looks the owner's graph up first (`POST /graphs/lookup`), so a recall is up to four requests,
+  two of them in parallel per owner.
 
 ## Adding a provider
 

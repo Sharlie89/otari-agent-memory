@@ -699,3 +699,20 @@ The first fetch provider that reports where it found the page.
   key, a 401. Fetch `normal` with `https://example.com/`; `empty` with
   `https://httpbin.org/status/500`; `in_body_error` with a host that does not resolve; `error` with
   a made-up key.
+
+### 2026-12-11, Zep (any-memory)
+
+The first provider whose items are not what was written: a write is an episode, and the items are the
+facts Zep extracts from it, edges of a graph.
+
+- Name a tenant with an identifier the service keeps unique, so creating it twice fails rather than
+  forking it. Zep's v4 graphs take no developer id on create, but a user's `user_id` is unique in a
+  project, so each owner is a user and its memory the user's graph. A first write creates the user and
+  a `409` means another call did; look it up again.
+- An id that needs its container to be read (`/graphs/{graph}/edges/{id}`) is checked by trying only
+  the containers the member may see, which makes ownership the lookup itself.
+- A temporal service returns what is no longer true. Zep keeps superseded facts (`expired_at`) and
+  ended ones (`invalid_at`) and its search can return them; recall leaves them out, since a model handed
+  a stale fact acts on it.
+- Erasing by a listing that matches by substring (`otari:ws-1:` also matches `otari:ws-10:`) checks
+  each hit for the exact prefix before deleting.

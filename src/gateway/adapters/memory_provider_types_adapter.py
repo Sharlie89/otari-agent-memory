@@ -1,4 +1,4 @@
-"""The memory provider types this build connects, through ``any_memory``: ``otari-protocol`` today.
+"""The memory provider types this build connects, through ``any_memory``: ``otari-protocol`` and ``zep``.
 
 Each builds its backend with :func:`build_external_memory_backend`, from a stored provider and the workspace's
 settings for it, taking the capabilities the provider declared when it was last asked as given, so building one
@@ -93,6 +93,15 @@ def external_memory_provider_types(client: ClientFactory | None = None) -> Memor
                 description="Any service that implements the open memory provider protocol.",
                 build=_builder("otari-protocol", shared),
                 probe=_prober("otari-protocol", shared),
+            ),
+            MemoryProviderType(
+                type="zep",
+                label="Zep",
+                description="Zep Cloud, through its v4 REST API, with an API key. It keeps members' memories and the "
+                "workspace's apart, and leaves out the facts it marked as no longer true.",
+                build=_builder("zep", shared),
+                probe=_prober("zep", shared),
+                default_capabilities=frozenset({MemoryCapability.MEMBER_SCOPE}),
             ),
         ]
     )

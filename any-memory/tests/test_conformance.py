@@ -71,8 +71,23 @@ def _otari_protocol() -> Answer:
     return answer
 
 
+def _zep() -> Answer:
+    """Zep as its v4 API reference describes a write: the episode is answered 202 and extracted after."""
+
+    def answer(request: httpx.Request) -> tuple[httpx.Response, float]:
+        path = request.url.path.removeprefix("/api/v4")
+        if path == "/graphs/lookup":
+            return httpx.Response(200, json={"uuid": "g-1", "type": "user"}), 0.01
+        if path == "/graphs/g-1/episodes":
+            return httpx.Response(202, json={"episode": {"uuid": "ep-1", "processed": False}}), 0.05
+        return httpx.Response(404), 0.0
+
+    return answer
+
+
 SCENARIOS: dict[str, Scenario] = {
     "otari-protocol": Scenario(_otari_protocol),
+    "zep": Scenario(_zep, {"api_key": "z-key"}),
 }
 
 

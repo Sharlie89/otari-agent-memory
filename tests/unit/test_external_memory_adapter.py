@@ -165,8 +165,10 @@ async def test_an_unspecified_501_is_a_backend_error_not_a_capability_error() ->
     assert not isinstance(raised.value, MemoryCapabilityError)
 
 
-def test_the_builder_serves_the_protocol_provider_type() -> None:
-    assert EXTERNAL_MEMORY_PROVIDER_TYPES == ("otari-protocol",)
+def test_the_builder_serves_the_protocol_and_zep_provider_types() -> None:
+    assert EXTERNAL_MEMORY_PROVIDER_TYPES == ("otari-protocol", "zep")
+    zep = build_external_memory_backend("zep", "https://api.getzep.com", "z-key", {})
+    assert zep.name == "zep" and zep.capabilities == {MemoryCapability.MEMBER_SCOPE}
     protocol = build_external_memory_backend("otari-protocol", "https://m.example", "secret", {"timeout_seconds": 2})
     assert protocol.name == "otari-protocol" and protocol.capabilities == frozenset()
 

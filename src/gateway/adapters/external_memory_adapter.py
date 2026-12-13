@@ -40,7 +40,7 @@ from gateway.ports.memory_backend_port import (
     WriteReceipt,
 )
 
-EXTERNAL_MEMORY_PROVIDER_TYPES = ("otari-protocol",)
+EXTERNAL_MEMORY_PROVIDER_TYPES = ("otari-protocol", "zep")
 DEFAULT_TIMEOUT_S = 5.0
 """Per call; automatic recall is bounded by its caller as well."""
 
