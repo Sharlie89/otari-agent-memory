@@ -1,4 +1,4 @@
-"""The memory provider types this build connects, through ``any_memory``: ``otari-protocol`` today.
+"""The memory provider types this build connects: ``everos`` and ``otari-protocol``, through ``any_memory``.
 
 Each builds its backend with :func:`build_external_memory_backend`, from a stored provider and the workspace's
 settings for it, taking the capabilities the provider declared when it was last asked as given, so building one
@@ -18,10 +18,20 @@ from gateway.services.memory import (
     ExternalProviderConfig,
     MemoryProviderType,
     MemoryProviderTypes,
+    ProviderSettingField,
 )
 
+# What a workspace may set for EverOS: how it searches, one of the methods its API takes.
+_EVEROS_SEARCH = ProviderSettingField(
+    name="search_method",
+    label="Search method",
+    kind="string",
+    default="hybrid",
+    description="How EverOS searches.",
+    choices=("keyword", "vector", "hybrid", "agentic", "llm_multiround"),
+)
 # The settings each type's constructor takes, of those a workspace sets; the rest travel in MemoryContext.settings.
-_CONSTRUCTOR_SETTINGS: Mapping[str, frozenset[str]] = {}
+_CONSTRUCTOR_SETTINGS: Mapping[str, frozenset[str]] = {"everos": frozenset({"search_method"})}
 
 ClientFactory = Callable[[], httpx.AsyncClient]
 
@@ -93,6 +103,15 @@ def external_memory_provider_types(client: ClientFactory | None = None) -> Memor
                 description="Any service that implements the open memory provider protocol.",
                 build=_builder("otari-protocol", shared),
                 probe=_prober("otari-protocol", shared),
+            ),
+            MemoryProviderType(
+                type="everos",
+                label="EverOS",
+                description="EverOS, through its REST API. It keeps members' memories and the workspace's apart.",
+                build=_builder("everos", shared),
+                probe=_prober("everos", shared),
+                default_capabilities=frozenset({MemoryCapability.MEMBER_SCOPE}),
+                settings=(_EVEROS_SEARCH,),
             ),
         ]
     )

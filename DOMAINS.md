@@ -314,7 +314,7 @@ their settings rows), and the one resolution of those choices
 (`services/memory/_provider_resolution.py`, pure). It selects a workspace's
 provider for the request path, which builds the provider's
 `ports/memory_backend_port.py` backend through `MemoryBackendFactory`, from the
-provider types the composition root registers (`otari-protocol`, in
+provider types the composition root registers (`everos` and `otari-protocol`, in
 `adapters/memory_provider_types_adapter.py`), behind the core
 `MemoryBackendResolver`. Otari's own memory is no row and needs no type.
 

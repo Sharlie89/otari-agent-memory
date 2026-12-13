@@ -165,8 +165,10 @@ async def test_an_unspecified_501_is_a_backend_error_not_a_capability_error() ->
     assert not isinstance(raised.value, MemoryCapabilityError)
 
 
-def test_the_builder_serves_the_protocol_provider_type() -> None:
-    assert EXTERNAL_MEMORY_PROVIDER_TYPES == ("otari-protocol",)
+def test_the_builder_serves_everos_and_the_protocol_and_names_the_capabilities_of_everos() -> None:
+    assert EXTERNAL_MEMORY_PROVIDER_TYPES == ("everos", "otari-protocol")
+    everos = build_external_memory_backend("everos", "http://localhost:8000", None, {"app_id": "acme"})
+    assert everos.name == "everos" and everos.capabilities == {MemoryCapability.MEMBER_SCOPE}
     protocol = build_external_memory_backend("otari-protocol", "https://m.example", "secret", {"timeout_seconds": 2})
     assert protocol.name == "otari-protocol" and protocol.capabilities == frozenset()
 
@@ -184,6 +186,7 @@ def test_the_builder_can_fix_the_declared_capabilities() -> None:
         ("pinecone", "https://m.example", {}),
         ("otari-protocol", "", {}),
         ("otari-protocol", "https://m.example", {"unknown_setting": 1}),
+        ("everos", "https://m.example", {"search_method": "magic"}),
         ("otari-protocol", "https://m.example", {"timeout_seconds": 0}),
         ("otari-protocol", "https://m.example", {"timeout_seconds": True}),
         ("otari-protocol", "https://m.example", {"capabilities": ["telepathy"]}),
@@ -242,6 +245,21 @@ async def test_probe_is_the_connection_test_and_raises_a_backend_error_when_noth
         MemoryCapability.SEARCH_FILTERS,
     }
     assert backend.capabilities == await backend.ensure_capabilities()
+
+
+@pytest.mark.asyncio
+async def test_everos_probe_reads_its_health() -> None:
+    seen: list[str] = []
+
+    def health(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.path)
+        return httpx.Response(200, json={"status": "ok"})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(health))
+    provider = AnyMemory.create("everos", api_base="http://e.example", client=client)
+    backend = ExternalMemoryBackend(provider)
+    assert await backend.probe() == {MemoryCapability.MEMBER_SCOPE}
+    assert seen == ["/health"]
 
 
 @pytest.mark.asyncio

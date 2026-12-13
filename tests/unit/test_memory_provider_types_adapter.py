@@ -39,10 +39,10 @@ def _types(server: _Served) -> MemoryProviderTypes:
     return external_memory_provider_types(lambda: httpx.AsyncClient(transport=httpx.MockTransport(server)))
 
 
-async def test_the_build_connects_the_open_protocol_and_names_no_type_as_otaris_own() -> None:
+async def test_the_build_connects_everos_and_the_open_protocol_and_neither_is_named_as_otaris_own() -> None:
     types = external_memory_provider_types()
 
-    assert [provider_type.type for provider_type in types.all()] == ["otari-protocol"]
+    assert [provider_type.type for provider_type in types.all()] == ["everos", "otari-protocol"]
     assert "otari" not in types
 
 
@@ -81,3 +81,12 @@ async def test_a_provider_that_does_not_answer_its_test_fails_it_as_a_backend_er
 
     with pytest.raises(MemoryBackendError):
         await otari_protocol.probe(_config())
+
+
+async def test_everos_takes_only_the_search_methods_it_knows() -> None:
+    everos = external_memory_provider_types().get("everos")
+    assert everos is not None
+
+    assert everos.check_settings({"search_method": "vector"}) == {"search_method": "vector"}
+    with pytest.raises(ValueError, match="must be one of"):
+        everos.check_settings({"search_method": "telepathy"})

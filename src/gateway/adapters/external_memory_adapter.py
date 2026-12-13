@@ -40,7 +40,7 @@ from gateway.ports.memory_backend_port import (
     WriteReceipt,
 )
 
-EXTERNAL_MEMORY_PROVIDER_TYPES = ("otari-protocol",)
+EXTERNAL_MEMORY_PROVIDER_TYPES = ("everos", "otari-protocol")
 DEFAULT_TIMEOUT_S = 5.0
 """Per call; automatic recall is bounded by its caller as well."""
 
@@ -223,7 +223,8 @@ def build_external_memory_backend(
     is the decrypted bearer credential, if the connection has one. ``settings``
     holds the connection's own settings: ``timeout_seconds`` (a call's bound),
     ``capabilities`` (names to take as declared instead of asking the provider)
-    and the provider's own. A name nothing takes raises ``ValueError``, so a mistake
+    and the provider's own (EverOS: ``app_id``, ``workspace_owner`` and ``search_method``). A name nothing takes
+    raises ``ValueError``, so a mistake
     fails when the connection is saved rather than at the first call.
     ``client`` is an ``httpx.AsyncClient`` the caller owns and shares, which the
     backend sends through and never closes; None opens one of its own.

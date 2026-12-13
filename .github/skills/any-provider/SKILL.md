@@ -699,3 +699,14 @@ The first fetch provider that reports where it found the page.
   key, a 401. Fetch `normal` with `https://example.com/`; `empty` with
   `https://httpbin.org/status/500`; `in_body_error` with a host that does not resolve; `error` with
   a made-up key.
+
+### 2026-12-02, EverOS (any-memory)
+
+The first memory provider that extracts with a model when it is written to.
+
+- A write can be slower than the timeout and still succeed. EverOS's `/memory/add` without
+  `async_mode` runs boundary detection and the extraction model inside the request, seconds with a
+  local model, so the adapter's 10-second timeout fired and `memory_propose` failed while EverOS kept
+  the fact. With `async_mode: true`, `add` and `flush` answer 202 at once and a worker extracts; the
+  receipt is `pending`, with no id. A fake that answers at once hides this, so a scenario's fake keeps
+  the slow path the real service has.

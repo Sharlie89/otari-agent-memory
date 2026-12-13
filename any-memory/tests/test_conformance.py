@@ -8,6 +8,7 @@ whose work outlasts the client's read timeout raises ``ReadTimeout``, as a real
 connection held open would.
 """
 
+import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -54,6 +55,38 @@ class TimedService(httpx.AsyncBaseTransport):
         return response
 
 
+def _everos_envelope(data: dict[str, Any], status: int = 200) -> httpx.Response:
+    return httpx.Response(status, json={"request_id": "r", "data": data})
+
+
+def _everos() -> Answer:
+    """EverOS as its source behaves on a write.
+
+    Without ``async_mode``, ``/memory/add`` runs boundary detection and the
+    extraction model inside the request, and ``/memory/flush`` extracts what
+    the session buffered. With it, both answer 202 at once and a worker
+    extracts.
+    """
+    queued: set[str] = set()
+
+    def answer(request: httpx.Request) -> tuple[httpx.Response, float]:
+        body = json.loads(request.content)
+        path = request.url.path.removeprefix("/api/v2/memory/")
+        session = str(body.get("session_id"))
+        if path == "add":
+            if body.get("async_mode") is True:
+                queued.add(session)
+                return _everos_envelope({"status": "queued", "message_count": 1, "pending": 1}, 202), 0.05
+            return _everos_envelope({"status": "accumulated", "message_count": 1}), EXTRACTION_SECONDS
+        if path == "flush":
+            if session in queued:
+                return _everos_envelope({"status": "queued", "message_count": 0, "pending": 1}, 202), 0.05
+            return _everos_envelope({"status": "extracted"}), EXTRACTION_SECONDS
+        return httpx.Response(404), 0.0
+
+    return answer
+
+
 def _otari_protocol() -> Answer:
     """A service that follows the protocol: it answers ``AddItem`` with ``pending`` and consolidates after.
 
@@ -72,6 +105,7 @@ def _otari_protocol() -> Answer:
 
 
 SCENARIOS: dict[str, Scenario] = {
+    "everos": Scenario(_everos),
     "otari-protocol": Scenario(_otari_protocol),
 }
 
