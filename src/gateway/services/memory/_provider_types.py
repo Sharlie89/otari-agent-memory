@@ -48,6 +48,8 @@ class ExternalProviderConfig:
     api_key: str | None = field(repr=False)
     routing_locality: str
     capabilities: frozenset[MemoryCapability]
+    # An organization's own provider: every connection resolves its host and dials only a public address.
+    public_only: bool = False
 
 
 @dataclass(frozen=True)

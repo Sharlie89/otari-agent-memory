@@ -1,6 +1,8 @@
 """The provider types this build connects: what a connection test asks, and what building a backend does not."""
 
+import dataclasses
 import uuid
+from typing import Any
 
 import httpx
 import pytest
@@ -9,6 +11,7 @@ from _memory_provider_reference import ReferenceProvider
 from gateway.adapters.memory_provider_types_adapter import external_memory_provider_types
 from gateway.ports.memory_backend_port import MemoryBackendError, MemoryCapability, MemoryContext
 from gateway.services.memory import ExternalProviderConfig, MemoryProviderTypes
+from gateway.services.web_retrieval_network import RetrievalTargetError, validate_retrieval_target
 
 pytestmark = pytest.mark.asyncio
 
@@ -81,3 +84,47 @@ async def test_a_provider_that_does_not_answer_its_test_fails_it_as_a_backend_er
 
     with pytest.raises(MemoryBackendError):
         await otari_protocol.probe(_config())
+
+
+async def test_an_organizations_own_provider_is_reached_through_the_public_only_client() -> None:
+    shared = _Served(ReferenceProvider())
+    public = _Served(ReferenceProvider())
+    types = external_memory_provider_types(
+        lambda: httpx.AsyncClient(transport=httpx.MockTransport(shared)),
+        lambda: httpx.AsyncClient(transport=httpx.MockTransport(public)),
+    )
+    protocol = types.get("otari-protocol")
+    assert protocol is not None
+
+    await protocol.probe(_config())
+    after_operators = (len(shared.paths), len(public.paths))
+    await protocol.probe(dataclasses.replace(_config(), public_only=True))
+
+    assert after_operators[0] > 0
+    assert after_operators[1] == 0
+    assert len(shared.paths) == after_operators[0]
+    assert len(public.paths) > 0
+
+
+@pytest.mark.parametrize("api_base", ["http://127.0.0.1:9", "http://10.0.0.5", "http://169.254.169.254"])
+async def test_the_public_only_client_refuses_a_private_address_on_the_connection_itself(
+    api_base: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    refused: list[str] = []
+
+    async def recording(value: str, **kwargs: Any) -> Any:  # noqa: ANN401 - passes the check's own result through
+        try:
+            return await validate_retrieval_target(value, **kwargs)
+        except RetrievalTargetError:
+            refused.append(value)
+            raise
+
+    # Where the pinned transport looks the check up.
+    monkeypatch.setattr("gateway.services.providers._owned_endpoint_network.validate_retrieval_target", recording)
+    protocol = external_memory_provider_types().get("otari-protocol")
+    assert protocol is not None
+
+    with pytest.raises(MemoryBackendError):
+        await protocol.probe(dataclasses.replace(_config(), api_base=api_base, public_only=True))
+
+    assert refused, "the transport refused the address itself rather than dialing it"
